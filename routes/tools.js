@@ -4889,8 +4889,7 @@ router.post(
 
         // Fal.ai fallback for Veo 3.1 Fast Reference-to-Video
         falApiKey =
-          process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO ||
-          "7cb56588-9c70-4d47-af8d-c1cd96ebf289:303c23f2330766f9e58ad863aadd5533";
+          process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO;
         falUrl = "https://queue.fal.run/fal-ai/veo3.1/fast/reference-to-video";
 
         payload = {
@@ -5477,8 +5476,7 @@ router.post(
 
       // 4. API Key & Endpoint for Veo 3.1 Fast Reference to Video
       const falApiKey =
-        process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO ||
-        "7cb56588-9c70-4d47-af8d-c1cd96ebf289:303c23f2330766f9e58ad863aadd5533";
+        process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO
       const falUrl =
         "https://queue.fal.run/fal-ai/veo3.1/fast/reference-to-video";
 

@@ -182,7 +182,7 @@ router.get("/templates/polotno", async (req, res) => {
     );
 
     // 3. If no cache exists, fetch from Polotno
-    const key = process.env.POLOTNO_API_KEY || "oHIPlZ8foVfwrX3IocJm";
+    const key = process.env.POLOTNO_API_KEY;
     let url = `https://api.polotno.com/api/get-templates?key=${key}`;
     if (query) url += `&query=${encodeURIComponent(query)}`;
     if (page) url += `&page=${page}`;

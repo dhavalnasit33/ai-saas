@@ -5,9 +5,9 @@ require('dotenv').config();
 
 const BRAVE_BASE_URL = 'https://api.search.brave.com/res/v1';
 
-const BRAVE_API_KEY = process.env.BRAVE_API_KEY || 'BSA7mwV9jUSxANF3b2Vgn9JbDZC2eEz';
-const BRAVE_SEARCH_API_KEY = process.env.BRAVE_SEARCH_API_KEY || 'BSArynF5_ybwo_NAliAJfLg4wfDsJuK';
-const BRAVE_SUGGEST_API_KEY = process.env.BRAVE_SUGGEST_API_KEY || 'BSAH4k894X199Ih-vEemfFBFaTdefXw';
+const BRAVE_API_KEY = process.env.BRAVE_API_KEY;
+const BRAVE_SEARCH_API_KEY = process.env.BRAVE_SEARCH_API_KEY;
+const BRAVE_SUGGEST_API_KEY = process.env.BRAVE_SUGGEST_API_KEY;
 
 // Utility function (unchanged)
 const fetchBraveResults = async (type, q) => {
