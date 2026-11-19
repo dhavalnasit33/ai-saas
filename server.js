@@ -142,6 +142,7 @@ const leadMagnetCategoriesRoutes = require("./routes/leadMegnetCategories");
 const publishingRoutes = require("./routes/publishing");
 const videoTaxonomyRoutes = require("./routes/videoTaxonomy");
 const videoTemplateBookmarkRoutes = require("./routes/videoTemplateBookmarks");
+const imageTemplateBookmarkRoutes = require("./routes/imageTemplateBookmarks");
 
 // const startTrashCleanupJob = require("./cron/emptyTrash");
 const app = express();
@@ -163,7 +164,7 @@ app.use(
     origin: [
       "http://localhost:3000",
       "https://onechatai.ai",
-      "http://localhost:54947",
+      "http://localhost:58763",
       "http://localhost:5173",
     ],
     credentials: true,
@@ -553,6 +554,7 @@ app.use("/api/lead-magnets", leadMagnetRoutes);
 app.use("/api/lead-magnet-categories", leadMagnetCategoriesRoutes);
 app.use("/api/video-taxonomy", videoTaxonomyRoutes);
 app.use("/api/video-template-bookmarks", videoTemplateBookmarkRoutes);
+app.use("/api/image-template-bookmarks", imageTemplateBookmarkRoutes);
 
 
 // app.get("/api/download-images", async (req, res) => {
