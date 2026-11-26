@@ -4395,32 +4395,25 @@ router.post(
     const imageFile2 =
       req.files && req.files["image2"] ? req.files["image2"][0] : null;
 
-    if (!imageFile) {
-      return res.status(400).json({
-        success: false,
-        error: "An input image is required for this tool.",
-      });
-    }
-
+   
     if (!prompt || typeof prompt !== "string" || prompt.trim() === "") {
       return res.status(400).json({
         success: false,
         error: "A prompt/instruction is required for editing.",
       });
     }
-
     let safetyImageUrl = null;
     let safetyImageUrl2 = null;
-
-    let mimeType = imageFile.mimetype || "image/jpeg";
-    if (mimeType === "application/octet-stream") {
-      const ext = imageFile.originalname
-        ? imageFile.originalname.split(".").pop().toLowerCase()
-        : "";
-      mimeType = ext === "png" ? "image/png" : "image/jpeg";
+    if (imageFile) {
+      let mimeType = imageFile.mimetype || "image/jpeg";
+      if (mimeType === "application/octet-stream") {
+        const ext = imageFile.originalname
+          ? imageFile.originalname.split(".").pop().toLowerCase()
+          : "";
+        mimeType = ext === "png" ? "image/png" : "image/jpeg";
+      }
+      safetyImageUrl = `data:${mimeType};base64,${imageFile.buffer.toString("base64")}`;
     }
-    safetyImageUrl = `data:${mimeType};base64,${imageFile.buffer.toString("base64")}`;
-
     if (imageFile2) {
       let mimeType2 = imageFile2.mimetype || "image/jpeg";
       if (mimeType2 === "application/octet-stream") {

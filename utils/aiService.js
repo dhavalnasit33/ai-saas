@@ -3933,44 +3933,39 @@ class AIService {
     return Buffer.from(imagePart.inlineData.data, "base64");
   }
 
-  async generateNanoBananaEdit(prompt, imageFile, imageFile2 = null) {
+  async generateNanoBananaEdit(prompt, imageFile = null, imageFile2 = null) {
     console.log(
       "=== Starting generateNanoBananaEdit (Native Google Gemini) ===",
     );
-    if (!imageFile) {
-      throw new Error("An input image is required for editing.");
-    }
-
     const genAI = await this.getAIClient("google");
     const imageModel = genAI.getGenerativeModel({
       model: "gemini-3.1-flash-image-preview",
     });
-
     const parts = [{ text: prompt.trim() }];
-
-    let mimeType = imageFile.mimetype || "image/jpeg";
-    if (
-      mimeType === "application/octet-stream" ||
-      !mimeType?.startsWith("image/")
-    ) {
-      const ext = imageFile.originalname?.split(".").pop()?.toLowerCase();
-      if (ext === "png") {
-        mimeType = "image/png";
-      } else if (ext === "webp") {
-        mimeType = "image/webp";
-      } else if (ext === "gif") {
-        mimeType = "image/gif";
-      } else {
-        mimeType = "image/jpeg";
+    if (imageFile) {
+      let mimeType = imageFile.mimetype || "image/jpeg";
+      if (
+        mimeType === "application/octet-stream" ||
+        !mimeType?.startsWith("image/")
+      ) {
+        const ext = imageFile.originalname?.split(".").pop()?.toLowerCase();
+        if (ext === "png") {
+          mimeType = "image/png";
+        } else if (ext === "webp") {
+          mimeType = "image/webp";
+        } else if (ext === "gif") {
+          mimeType = "image/gif";
+        } else {
+          mimeType = "image/jpeg";
+        }
       }
+      parts.push({
+        inlineData: {
+          data: imageFile.buffer.toString("base64"),
+          mimeType: mimeType,
+        },
+      });
     }
-
-    parts.push({
-      inlineData: {
-        data: imageFile.buffer.toString("base64"),
-        mimeType: mimeType,
-      },
-    });
 
     if (imageFile2) {
       let mimeType2 = imageFile2.mimetype || "image/jpeg";

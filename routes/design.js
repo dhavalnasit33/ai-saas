@@ -269,16 +269,15 @@ router.get("/categories", async (req, res) => {
 });
 
 // @route   GET /api/design/templates
-// @desc    Get templates (optionally filtered by categorySlug or popular)
+// @desc    Get templates with pagination (page & limit)
 router.get("/templates", async (req, res) => {
   try {
-    const { category, popular, search } = req.query;
+    const { category, popular, search, page = 1, limit = 100 } = req.query;
     const filter = { isActive: true };
-
-    if (category && category !== "all") {
+    if (category && category !== "all" && category !== "popular") {
       filter.categorySlug = category.toLowerCase();
     }
-    if (popular === "true") {
+    if (popular === "true" || category === "popular") {
       filter.isPopular = true;
     }
     if (search) {
@@ -287,18 +286,29 @@ router.get("/templates", async (req, res) => {
         { searchQuery: { $regex: search, $options: "i" } },
       ];
     }
-
+    const pageNum = parseInt(page, 10) || 1;
+    const limitNum = parseInt(limit, 10) || 10;
+    const skip = (pageNum - 1) * limitNum;
+    const total = await DesignTemplate.countDocuments(filter);
     const templates = await DesignTemplate.find(filter)
       .populate("categoryId", "name slug icon")
-      .sort({ order: 1, createdAt: 1 });
-
-    res.json({ success: true, count: templates.length, data: templates });
+      .sort({ order: 1, createdAt: 1 })
+      .skip(skip)
+      .limit(limitNum);
+    res.json({
+      success: true,
+      total,
+      page: pageNum,
+      limit: limitNum,
+      hasMore: skip + templates.length < total,
+      count: templates.length,
+      data: templates,
+    });
   } catch (err) {
     console.error("Get templates error:", err);
     res.status(500).json({ success: false, message: "Server Error" });
   }
 });
-
 // @route   GET /api/design/templates/grouped
 // @desc    Get templates grouped by category for Explore tab
 router.get("/templates/grouped", async (req, res) => {
@@ -309,19 +319,15 @@ router.get("/templates/grouped", async (req, res) => {
     const templates = await DesignTemplate.find({ isActive: true }).sort({
       order: 1,
     });
-
     const grouped = [];
-
-    // Popular Section
     const popularTemplates = templates.filter((t) => t.isPopular);
     if (popularTemplates.length > 0) {
       grouped.push({
         category: { name: "Popular", slug: "popular", icon: "star" },
-        templates: popularTemplates,
+        totalCount: popularTemplates.length,
+        templates: popularTemplates.slice(0, 10),
       });
     }
-
-    // Category-wise sections
     for (const cat of categories) {
       const catTemplates = templates.filter(
         (t) =>
@@ -331,11 +337,11 @@ router.get("/templates/grouped", async (req, res) => {
       if (catTemplates.length > 0) {
         grouped.push({
           category: cat,
-          templates: catTemplates,
+          totalCount: catTemplates.length,
+          templates: catTemplates.slice(0, 10),
         });
       }
     }
-
     res.json({ success: true, data: grouped });
   } catch (err) {
     console.error("Get grouped templates error:", err);
