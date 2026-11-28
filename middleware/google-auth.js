@@ -176,6 +176,7 @@ const handleGoogleAuth = async (req, res) => {
           video_credits: user.video_credits,
           image_credits: user.image_credits,
           hasSeenWelcomePopup: user.hasSeenWelcomePopup,
+          interests: user.interests,
           payment_option: user.payment_option,
           isDiscountEligible: !user.has_used_trial && !user.has_paid_once,
         },

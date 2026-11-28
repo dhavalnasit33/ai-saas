@@ -164,7 +164,7 @@ app.use(
     origin: [
       "http://localhost:3000",
       "https://onechatai.ai",
-      "http://localhost:52654",
+      "http://localhost:50113",
       "http://localhost:5173",
     ],
     credentials: true,
