@@ -538,14 +538,12 @@ const checkCombinedChatLimit = async (req, res, next) => {
     const usageField = "combined_chat_text_usage";
 
     // COMBINED TEXT LIMITS (All Chat Types)
-    if (user.plan === "pro_max") limit = 100;
-    else if (user.plan === "pro") limit = 50;
-    else if (
-      user.plan === "standard" ||
-      user.plan === "lite" ||
-      user.subscription_status === "trialing"
-    ) {
-      limit = 30;
+    const isLimitedTrial = user.plan === "basic" || !user.has_paid_once && (user.plan === "basic" || !user.subscription_status);
+    if (user.plan === "pro_max" || user.plan === "premium") limit = 100;
+    else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") {
+      limit = 50;
+    } else if (isLimitedTrial || user.plan === "basic") {
+      limit = 5; // Limited trial user daily limit: 5 messages
     } else limit = 5; // Free plan
 
     // Initialize if null (24-hour window)
@@ -566,7 +564,9 @@ const checkCombinedChatLimit = async (req, res, next) => {
     if (user[usageField].count >= limit) {
       return res.status(429).json({
         success: false,
-        message: `You have exceeded your daily limit. Please upgrade your plan or try again in 24 hours.`,
+        limitReached: true,
+        limitType: "daily_chat_limit",
+        message: `You have reached your daily limit of ${limit} chat messages. Please upgrade to continue chatting.`,
       });
     }
 
@@ -578,6 +578,54 @@ const checkCombinedChatLimit = async (req, res, next) => {
 };
 
 const router = express.Router();
+
+// Route to check daily chat limit status without executing generation
+router.get("/chat-limit-status", protect, async (req, res) => {
+  try {
+      const userId = req.user
+    ? req.user.id
+    : req.guestUser
+      ? req.guestUser._id
+      : null;
+  if (!userId) return next();
+
+    if (!userId) {
+      return res.json({ success: true, limitReached: false, currentUsage: 0, limit: 5 });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.json({ success: true, limitReached: false, currentUsage: 0, limit: 5 });
+    }
+
+    let limit = 5;
+    const usageField = "combined_chat_text_usage";
+    const isLimitedTrial = user.plan === "basic" || (!user.has_paid_once && (user.plan === "basic" || !user.subscription_status));
+    if (user.plan === "pro_max" || user.plan === "premium") limit = 100;
+    else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") limit = 50;
+    else if (isLimitedTrial || user.plan === "basic") limit = 5;
+    else limit = 5;
+
+    let currentCount = 0;
+    if (user[usageField] && user[usageField].reset_at) {
+      if (new Date() <= new Date(user[usageField].reset_at)) {
+        currentCount = user[usageField].count || 0;
+      }
+    }
+
+    const limitReached = currentCount >= limit;
+    return res.json({
+      success: true,
+      limitReached,
+      currentUsage: currentCount,
+      limit,
+      plan: user.plan,
+    });
+  } catch (error) {
+    console.error("Error in chat-limit-status:", error);
+    return res.json({ success: true, limitReached: false, currentUsage: 0, limit: 5 });
+  }
+});
 
 // Helper function to build suggested topic prompt
 const buildSuggestedTopicPrompt = (topicData, userInput = "") => {
@@ -3686,9 +3734,11 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
                   user[usageField].reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
                 }
                 let userLimit = 100;
-                if (user.plan === "pro") userLimit = 50;
-                else if (user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") userLimit = 50;
-                else if (user.plan === "basic") userLimit = 50;
+                const isLimitedTrial = user.plan === "basic" || !user.has_paid_once && (user.plan === "basic" || !user.subscription_status);
+                if (user.plan === "pro_max" || user.plan === "premium") userLimit = 100;
+                else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") userLimit = 50;
+                else if (isLimitedTrial || user.plan === "basic") userLimit = 5;
+                else userLimit = 5;
 
                 user[usageField].count = Math.min(userLimit, user[usageField].count + 1);
                 if (req.body.promptId) {
