@@ -534,17 +534,22 @@ const checkCombinedChatLimit = async (req, res, next) => {
     const user = await User.findById(userId);
     if (!user) return next();
 
+    const isMultiChat = req.body?.source && req.body.source.startsWith("multi-chat");
     let limit;
-    const usageField = "combined_chat_text_usage";
+    const usageField = isMultiChat ? "multi_chat_usage" : "combined_chat_text_usage";
 
-    // COMBINED TEXT LIMITS (All Chat Types)
-    const isLimitedTrial = user.plan === "basic" || !user.has_paid_once && (user.plan === "basic" || !user.subscription_status);
-    if (user.plan === "pro_max" || user.plan === "premium") limit = 100;
-    else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") {
-      limit = 50;
-    } else if (isLimitedTrial || user.plan === "basic") {
-      limit = 5; // Limited trial user daily limit: 5 messages
-    } else limit = 5; // Free plan
+    if (isMultiChat) {
+      limit = getMultiChatLimit(user);
+    } else {
+      // COMBINED TEXT LIMITS (Single Chat)
+      const isLimitedTrial = user.plan === "basic" || !user.has_paid_once && (user.plan === "basic" || !user.subscription_status);
+      if (user.plan === "pro_max" || user.plan === "premium") limit = 100;
+      else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") {
+        limit = 50;
+      } else if (isLimitedTrial || user.plan === "basic") {
+        limit = 5; // Limited trial user daily limit: 5 messages
+      } else limit = 5; // Free plan
+    }
 
     // Initialize if null (24-hour window)
     if (!user[usageField] || !user[usageField].reset_at) {
@@ -573,6 +578,72 @@ const checkCombinedChatLimit = async (req, res, next) => {
     next();
   } catch (error) {
     console.error("Rate limit check error:", error);
+    next();
+  }
+};
+
+const isTextGenerationToolRequest = (body = {}) => {
+  return body.source === "text-generation";
+};
+
+const getTextGenerationLimit = (user) => {
+  if (user.plan === "pro_max" || user.plan === "premium") return 100;
+  if (
+    user.plan === "pro" ||
+    user.plan === "standard" ||
+    user.plan === "lite" ||
+    user.subscription_status === "trialing"
+  ) {
+    return 50;
+  }
+  return 2; // Registered Limited Trial / Basic users: 2 daily text generations
+};
+
+const ensureTextGenerationWindow = (user) => {
+  const usageField = "text_generation_usage";
+  if (!user[usageField] || !user[usageField].reset_at) {
+    user[usageField] = {
+      count: 0,
+      reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    };
+  } else if (new Date() > new Date(user[usageField].reset_at)) {
+    user[usageField].count = 0;
+    user[usageField].reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  }
+  return user[usageField];
+};
+
+const checkTextGenerationLimit = async (req, res, next) => {
+  if (!isTextGenerationToolRequest(req.body)) return next();
+
+  // Applies to registered users (not guests)
+  if (!req.user || !req.user.id) return next();
+
+  try {
+    const user = await User.findById(req.user.id);
+    if (!user) return next();
+
+    const limit = getTextGenerationLimit(user);
+    const usage = ensureTextGenerationWindow(user);
+
+    if (usage.count >= limit) {
+      const isLimitedTrial =
+        user.plan === "basic" ||
+        (!user.has_paid_once && (user.plan === "basic" || !user.subscription_status));
+      return res.status(429).json({
+        success: false,
+        limitReached: true,
+        limitType: "daily_text_limit",
+        currentUsage: usage.count,
+        limit,
+        isLimitedTrial,
+        message: `You have reached your daily limit of ${limit} text generations. Please upgrade to continue.`,
+      });
+    }
+
+    next();
+  } catch (error) {
+    console.error("Text generation limit check error:", error);
     next();
   }
 };
@@ -624,6 +695,128 @@ router.get("/chat-limit-status", protect, async (req, res) => {
   } catch (error) {
     console.error("Error in chat-limit-status:", error);
     return res.json({ success: true, limitReached: false, currentUsage: 0, limit: 5 });
+  }
+});
+
+// Route to check daily text generation tool limit status without executing generation
+router.get("/text-generation-limit-status", protect, async (req, res) => {
+  try {
+    if (!req.user || !req.user.id) {
+      return res.json({
+        success: true,
+        limitReached: false,
+        currentUsage: 0,
+        limit: 2,
+        isLimitedTrial: false,
+      });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.json({
+        success: true,
+        limitReached: false,
+        currentUsage: 0,
+        limit: 2,
+        isLimitedTrial: false,
+      });
+    }
+
+    const limit = getTextGenerationLimit(user);
+    const isLimitedTrial =
+      user.plan === "basic" ||
+      (!user.has_paid_once && (user.plan === "basic" || !user.subscription_status));
+
+    let currentCount = 0;
+    if (user.text_generation_usage && user.text_generation_usage.reset_at) {
+      if (new Date() <= new Date(user.text_generation_usage.reset_at)) {
+        currentCount = user.text_generation_usage.count || 0;
+      }
+    }
+
+    return res.json({
+      success: true,
+      limitReached: currentCount >= limit,
+      currentUsage: currentCount,
+      limit,
+      plan: user.plan,
+      isLimitedTrial,
+    });
+  } catch (error) {
+    console.error("Error in text-generation-limit-status:", error);
+    return res.json({
+      success: true,
+      limitReached: false,
+      currentUsage: 0,
+      limit: 2,
+      isLimitedTrial: false,
+    });
+  }
+});
+
+function getMultiChatLimit(user) {
+  if (!user) return 0;
+  const plan = (user.plan || "").toLowerCase().trim();
+  const isLimitedTrial =
+    plan === "basic" ||
+    plan === "free" ||
+    plan === "" ||
+    (!user.has_paid_once && (plan === "basic" || !user.subscription_status));
+  if (isLimitedTrial) return 0;
+  if (plan === "standard" || plan === "pro" || plan === "lite") return 20;
+  if (plan === "pro_max" || plan === "premium") return 50;
+  return 0;
+}
+
+router.get("/multi-chat-limit-status", protect, async (req, res) => {
+  try {
+    if (!req.user || !req.user.id) {
+      return res.json({
+        success: true,
+        limitReached: true,
+        currentUsage: 0,
+        limit: 0,
+        isLimitedTrial: true,
+      });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.json({
+        success: true,
+        limitReached: true,
+        currentUsage: 0,
+        limit: 0,
+        isLimitedTrial: true,
+      });
+    }
+
+    const limit = getMultiChatLimit(user);
+    const isLimitedTrial = limit === 0;
+
+    let currentCount = 0;
+    if (user.multi_chat_usage && user.multi_chat_usage.reset_at) {
+      if (new Date() <= new Date(user.multi_chat_usage.reset_at)) {
+        currentCount = user.multi_chat_usage.count || 0;
+      }
+    }
+
+    return res.json({
+      success: true,
+      limitReached: isLimitedTrial || currentCount >= limit,
+      currentUsage: currentCount,
+      limit,
+      plan: user.plan,
+      isLimitedTrial,
+    });
+  } catch (error) {
+    console.error("Error in multi-chat-limit-status:", error);
+    return res.json({
+      success: true,
+      limitReached: false,
+      currentUsage: 0,
+      limit: 20,
+    });
   }
 });
 
@@ -1049,6 +1242,16 @@ router.post(
 
     if (!style) {
       return res.status(400).json({ error: "Style is required" });
+    }
+
+    if (req.user && req.user.id) {
+      const creditUser = await User.findById(req.user.id);
+      if (creditUser && (creditUser.image_credits || 0) <= 0) {
+        return res.status(402).json({
+          success: false,
+          error: `Insufficient image credits. You have ${creditUser.image_credits || 0} credits remaining.`,
+        });
+      }
     }
     let safetyImageUrl = null;
     if (imageFile) {
@@ -3551,6 +3754,7 @@ router.post(
   protect,
   aiGenerationLimiter,
   checkCombinedChatLimit,
+  checkTextGenerationLimit,
   async (req, res) => {
     let heartbeat = null; // Define outside
     let cleanupHeartbeat = null;
@@ -3720,8 +3924,26 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
               );
 
               // Increment request count ONLY on successful AI response
-              const isText = req.body?.source && req.body.source.includes("-text");
-              if (isText) {
+              const isMultiChat = req.body?.source && req.body.source.startsWith("multi-chat");
+              const isText = !isMultiChat && req.body?.source && req.body.source.includes("-text");
+              if (isMultiChat) {
+                const multiLimit = getMultiChatLimit(user);
+                const usageField = "multi_chat_usage";
+                if (!user[usageField] || !user[usageField].reset_at) {
+                  user[usageField] = {
+                    count: 0,
+                    reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+                  };
+                }
+                if (new Date() > user[usageField].reset_at) {
+                  user[usageField].count = 0;
+                  user[usageField].reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                }
+                user[usageField].count = Math.min(multiLimit, user[usageField].count + 1);
+                if (req.body.promptId) {
+                  user[usageField].last_prompt_id = req.body.promptId;
+                }
+              } else if (isText) {
                 const usageField = "combined_chat_text_usage";
                 if (!user[usageField] || !user[usageField].reset_at) {
                   user[usageField] = {
@@ -3743,6 +3965,13 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
                 user[usageField].count = Math.min(userLimit, user[usageField].count + 1);
                 if (req.body.promptId) {
                   user[usageField].last_prompt_id = req.body.promptId;
+                }
+              } else if (req.user && isTextGenerationToolRequest(req.body)) {
+                const textLimit = getTextGenerationLimit(user);
+                const textUsage = ensureTextGenerationWindow(user);
+                textUsage.count = Math.min(textLimit, textUsage.count + 1);
+                if (req.body.promptId) {
+                  textUsage.last_prompt_id = req.body.promptId;
                 }
               }
 

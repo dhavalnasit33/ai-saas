@@ -310,6 +310,16 @@ const userSchema = new mongoose.Schema(
       reset_at: { type: Date },
       last_prompt_id: { type: String },
     },
+    text_generation_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+      last_prompt_id: { type: String },
+    },
+    multi_chat_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+      last_prompt_id: { type: String },
+    },
     forceLogoutDate: {
       type: Date,
       default: null,
