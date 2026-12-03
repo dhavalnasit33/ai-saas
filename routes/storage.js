@@ -43,21 +43,27 @@ const PLAN_LIMITS = {
 
   // "Standard" -> database key: 'standard'
   standard: {
-    limit: 50 * 1024 * 1024 * 1024, // 50 GB
-    allowVideo: false, // (Change to true if you want Standard users to upload videos)
+    limit: 30 * 1024 * 1024 * 1024, // 30 GB
+    allowVideo: false,
     canAccessStorage: true, // ✅ Granted upload access
   },
 
-  // "Basic User" -> database key: 'pro'
+  // "Standard / Pro User" -> database key: 'pro'
   pro: {
-    limit: 100 * 1024 * 1024 * 1024, // 100 GB
+    limit: 30 * 1024 * 1024 * 1024, // 30 GB
     allowVideo: true,
     canAccessStorage: true,
   },
 
-  // "Premium User" -> database key: 'pro_max'
+  // "Premium User" -> database key: 'pro_max' / 'premium'
   pro_max: {
-    limit: 300 * 1024 * 1024 * 1024, // 300 GB
+    limit: 500 * 1024 * 1024 * 1024, // 500 GB
+    allowVideo: true,
+    canAccessStorage: true,
+  },
+
+  premium: {
+    limit: 500 * 1024 * 1024 * 1024, // 500 GB
     allowVideo: true,
     canAccessStorage: true,
   },
@@ -69,7 +75,7 @@ const PLAN_LIMITS = {
     canAccessStorage: false,
   },
 };
-const MAX_STORAGE_LIMIT = 100 * 1024 * 1024 * 1024; // 100GB
+const MAX_STORAGE_LIMIT = 500 * 1024 * 1024 * 1024; // 500GB
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
 const VIDEO_MIME_TYPES = [
@@ -96,6 +102,9 @@ const ALLOWED_MIME_TYPES = [
 
 const getUserRules = (user) => {
   if (!user) return PLAN_LIMITS.default;
+  if (user.subscription_status === "trialing") {
+    return PLAN_LIMITS.basic;
+  }
   const plan = user.plan ? user.plan.toLowerCase() : "basic";
   return PLAN_LIMITS[plan] || PLAN_LIMITS.default;
 };
@@ -115,8 +124,10 @@ const checkStorageAccess = (req, res, next) => {
   if (!rules.canAccessStorage) {
     return res.status(403).json({
       success: false,
+      requiresUpgrade: true,
+      storageErrorType: "trial_locked",
       message:
-        "Storage access is not available on your current plan. Please upgrade to Pro or Pro Max.",
+        "Storage access is not available on your current plan. Please upgrade to Standard or Premium.",
     });
   }
   next();
@@ -257,9 +268,16 @@ router.post(
       // 4. Plan-Based Storage Quota
       const currentUsed = user.storageUsed || 0;
       if (currentUsed + fileSize > rules.limit) {
-        const limitInGB = rules.limit / (1024 * 1024 * 1024);
-        return res.status(400).json({
+        const limitInGB = Math.round(rules.limit / (1024 * 1024 * 1024));
+        const isProMax = ["pro_max", "premium"].includes((user.plan || "").toLowerCase());
+        return res.status(403).json({
           success: false,
+          limitReached: true,
+          requiresUpgrade: !isProMax,
+          storageErrorType: isProMax ? "pro_max_limit" : "pro_limit",
+          plan: user.plan,
+          limitBytes: rules.limit,
+          usedBytes: currentUsed,
           message: `Storage quota exceeded. Your limit is ${limitInGB}GB.`,
         });
       }
@@ -482,7 +500,7 @@ router.get("/folder/download/:id", async (req, res) => {
 
 // @route   GET /api/storage/files
 // @desc    List files with View Type, Search, Sort, Category AND Pagination
-router.get("/files", protect, checkStorageAccess, async (req, res) => {
+router.get("/files", protect, async (req, res) => {
   try {
     const userId = req.user.id;
     const { folderId, search, viewType, sort, order, category, page, limit } =
@@ -688,8 +706,15 @@ router.post("/folder", protect, checkStorageAccess, async (req, res) => {
 
     // 2. 🟢 Check Quota: Prevent folder creation if storage is full
     if ((user.storageUsed || 0) >= rules.limit) {
-      return res.status(400).json({
+      const isProMax = ["pro_max", "premium"].includes((user.plan || "").toLowerCase());
+      return res.status(403).json({
         success: false,
+        limitReached: true,
+        requiresUpgrade: !isProMax,
+        storageErrorType: isProMax ? "pro_max_limit" : "pro_limit",
+        plan: user.plan,
+        limitBytes: rules.limit,
+        usedBytes: user.storageUsed || 0,
         message: "Storage limit reached. You cannot create new folders.",
       });
     }
@@ -795,7 +820,6 @@ router.post("/move", protect, checkStorageAccess, async (req, res) => {
 router.delete(
   "/delete-permanent",
   protect,
-  checkStorageAccess,
   async (req, res) => {
     try {
       const { id, type } = req.body;
@@ -1045,6 +1069,8 @@ router.get("/quota", protect, async (req, res) => {
       percentage:
         rules.limit > 0 ? ((user.storageUsed || 0) / rules.limit) * 100 : 0,
       plan: user.plan,
+      isTrialing: user.subscription_status === "trialing",
+      canAccessStorage: rules.canAccessStorage,
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -1068,7 +1094,7 @@ router.post(
   },
 );
 
-router.get("/stats", protect, checkStorageAccess, async (req, res) => {
+router.get("/stats", protect, async (req, res) => {
   try {
     const userId = req.user.id;
     const objectId = new mongoose.Types.ObjectId(userId);
@@ -1161,7 +1187,7 @@ router.post("/toggle-star", protect, checkStorageAccess, async (req, res) => {
   }
 });
 
-router.post("/soft-delete", protect, checkStorageAccess, async (req, res) => {
+router.post("/soft-delete", protect, async (req, res) => {
   try {
     const { id, type } = req.body;
     const userId = req.user.id;
@@ -1442,9 +1468,17 @@ router.post(
       const currentUsed = user.storageUsed || 0;
       if (currentUsed + file.size > rules.limit) {
         cleanup();
-        return res
-          .status(400)
-          .json({ success: false, message: "Storage Full" });
+        const isProMax = ["pro_max", "premium"].includes((user.plan || "").toLowerCase());
+        return res.status(403).json({
+          success: false,
+          limitReached: true,
+          requiresUpgrade: !isProMax,
+          storageErrorType: isProMax ? "pro_max_limit" : "pro_limit",
+          plan: user.plan,
+          limitBytes: rules.limit,
+          usedBytes: currentUsed,
+          message: "Storage Full",
+        });
       }
 
       // 4. Permission Inheritance
