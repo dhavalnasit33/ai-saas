@@ -15,7 +15,77 @@ const WordExtractor = require("word-extractor");
 const wordExtractor = new WordExtractor();
 
 const ChatPDF = require("../models/ChatPDF");
+const User = require("../models/User");
 const { protect } = require("../middleware/auth");
+
+// ChatPDF Access & Daily Limits:
+// - 7-Day Trial (subscription_status === 'trialing'): Allowed (20/day, or 50/day if pro_max)
+// - Limited Trial / Basic / Free users: No access
+// - Standard (pro / standard / lite): 20 requests/day
+// - Premium (pro_max / premium): 50 requests/day
+const getChatPdfDailyLimit = (user) => {
+  if (!user) return 0;
+  const plan = (user.plan || "basic").toLowerCase().trim();
+  if (user.subscription_status === "trialing") {
+    return plan === "pro_max" || plan === "premium" ? 50 : 20;
+  }
+  if (plan === "pro_max" || plan === "premium") return 50;
+  if (plan === "pro" || plan === "standard" || plan === "lite") return 20;
+  return 0;
+};
+
+const ensureChatPdfUsageWindow = (user) => {
+  if (!user.chat_pdf_usage || !user.chat_pdf_usage.reset_at) {
+    user.chat_pdf_usage = {
+      count: 0,
+      reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    };
+  } else if (new Date() > new Date(user.chat_pdf_usage.reset_at)) {
+    user.chat_pdf_usage.count = 0;
+    user.chat_pdf_usage.reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  }
+  return user.chat_pdf_usage;
+};
+
+const requireChatPdfAccess = (req, res, next) => {
+  const dailyLimit = getChatPdfDailyLimit(req.user);
+  if (dailyLimit > 0) {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    requiresUpgrade: true,
+    limitReached: false,
+    chatPdfErrorType: "trial_locked",
+    message: "ChatPDF is a Premium feature. Upgrade to get full access.",
+  });
+};
+
+// Get current ChatPDF daily usage & limit
+router.get("/usage", protect, async (req, res) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    const maxLimit = getChatPdfDailyLimit(user);
+    const usage = ensureChatPdfUsageWindow(user);
+    if (user.isModified("chat_pdf_usage")) {
+      await user.save();
+    }
+    res.json({
+      success: true,
+      usedCount: usage.count || 0,
+      maxLimit,
+      plan: user.plan,
+      isTrialing: user.subscription_status === "trialing",
+    });
+  } catch (err) {
+    console.error("Error fetching ChatPDF usage:", err);
+    res.status(500).json({ success: false, message: "Server error" });
+  }
+});
 
 const chatPdfUploadsDir = path.join(process.cwd(), "uploads", "chat-pdf");
 if (!fs.existsSync(chatPdfUploadsDir)) {
@@ -92,10 +162,36 @@ async function rasterizePdfToImages(buffer, maxPages = 5) {
 router.post(
   "/upload-and-create",
   protect,
+  requireChatPdfAccess,
   upload.single("file"),
   async (req, res) => {
     try {
       const userId = req.user._id || req.user.id;
+      const user = await User.findById(userId);
+      if (!user) {
+        return res
+          .status(404)
+          .json({ success: false, message: "User not found" });
+      }
+      const maxLimit = getChatPdfDailyLimit(user);
+      const usage = ensureChatPdfUsageWindow(user);
+      if ((usage.count || 0) >= maxLimit) {
+        const plan = (user.plan || "").toLowerCase().trim();
+        const isProMax = plan === "pro_max" || plan === "premium";
+        return res.status(429).json({
+          success: false,
+          limitReached: true,
+          requiresUpgrade: !isProMax,
+          chatPdfErrorType: isProMax ? "pro_max_limit" : "pro_limit",
+          plan: user.plan,
+          usedCount: usage.count,
+          maxLimit,
+          message: isProMax
+            ? `You've used all ${maxLimit} ChatPDF requests for today on your Premium plan.`
+            : `You've used all ${maxLimit} ChatPDF requests for today on your Standard plan.`,
+        });
+      }
+
       let originalFileName = "Document.pdf";
       let fileBuffer = null;
       let fileSize = 0;
@@ -426,7 +522,7 @@ router.put("/chats/:id", protect, async (req, res) => {
 });
 
 // 5. Send Message to ChatPDF (SSE Streaming + DeepSeek Cache Optimization + Token Safeguard)
-router.post("/chats/:id/message", protect, async (req, res) => {
+router.post("/chats/:id/message", protect, requireChatPdfAccess, async (req, res) => {
   const startTime = Date.now();
   try {
     const userId = req.user._id || req.user.id;
@@ -439,6 +535,40 @@ router.post("/chats/:id/message", protect, async (req, res) => {
       return res
         .status(400)
         .json({ success: false, message: "Prompt cannot be empty." });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    }
+    const maxLimit = getChatPdfDailyLimit(user);
+    if (maxLimit <= 0) {
+      return res.status(403).json({
+        success: false,
+        requiresUpgrade: true,
+        limitReached: false,
+        chatPdfErrorType: "trial_locked",
+        message: "ChatPDF is a Premium feature. Upgrade to get full access.",
+      });
+    }
+    const usage = ensureChatPdfUsageWindow(user);
+    if ((usage.count || 0) >= maxLimit) {
+      const plan = (user.plan || "").toLowerCase().trim();
+      const isProMax = plan === "pro_max" || plan === "premium";
+      return res.status(429).json({
+        success: false,
+        limitReached: true,
+        requiresUpgrade: !isProMax,
+        chatPdfErrorType: isProMax ? "pro_max_limit" : "pro_limit",
+        plan: user.plan,
+        usedCount: usage.count,
+        maxLimit,
+        message: isProMax
+          ? `You've used all ${maxLimit} ChatPDF requests for today on your Premium plan.`
+          : `You've used all ${maxLimit} ChatPDF requests for today on your Standard plan.`,
+      });
     }
 
     const chatPdf = await ChatPDF.findOne({ _id: req.params.id, userId });
@@ -720,6 +850,9 @@ ${chatPdf.canonicalContent || chatPdf.extractedText}
           });
 
           await chatPdf.save();
+
+          usage.count = (usage.count || 0) + 1;
+          await user.save();
         }
 
         res.write(
@@ -816,6 +949,9 @@ ${chatPdf.canonicalContent || chatPdf.extractedText}
       });
 
       await chatPdf.save();
+
+      usage.count = (usage.count || 0) + 1;
+      await user.save();
 
       res.json({
         success: true,

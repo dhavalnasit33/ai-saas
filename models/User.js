@@ -320,6 +320,28 @@ const userSchema = new mongoose.Schema(
       reset_at: { type: Date },
       last_prompt_id: { type: String },
     },
+    notebook_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+    },
+    web_search_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+      last_prompt_id: { type: String },
+    },
+    deep_research_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+      last_prompt_id: { type: String },
+    },
+    chat_pdf_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+    },
+    analyze_files_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+    },
     forceLogoutDate: {
       type: Date,
       default: null,

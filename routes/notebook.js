@@ -41,6 +41,7 @@ async function rasterizePdfToImages(buffer, maxPages = 3) {
 const Notebook = require('../models/Notebook');
 const NotebookChat = require('../models/NotebookChat');
 const NotebookTelemetry = require('../models/NotebookTelemetry');
+const User = require('../models/User');
 const { protect } = require('../middleware/auth');
 
 // Multer in-memory storage for document text extraction
@@ -158,27 +159,81 @@ const validateNotebookSourceLimits = async (req, res, next) => {
   }
 };
 
-// Plan Validation Middleware: Restrict Notebook LLM exclusively to pro_max plan users
- const requireProMaxPlan = (req, res, next) => {
-  if (req.user && req.user.subscription_status === 'trialing') {
+// Plan Validation Middleware:
+// - 7-Day Trial (subscription_status === 'trialing'): Allowed (50/day, or 100/day if pro_max)
+// - Limited Trial / Basic / Free users: No access
+// - Standard (pro / standard / lite): 50 requests/day
+// - Premium (pro_max / premium): 100 requests/day
+const getNotebookDailyLimit = (user) => {
+  if (!user) return 0;
+  const plan = (user.plan || 'basic').toLowerCase().trim();
+  if (user.subscription_status === 'trialing') {
+    return plan === 'pro_max' || plan === 'premium' ? 100 : 50;
+  }
+  if (plan === 'pro_max' || plan === 'premium') return 100;
+  if (plan === 'pro' || plan === 'standard' || plan === 'lite') return 50;
+  return 0;
+};
+
+const ensureNotebookUsageWindow = (user) => {
+  if (!user.notebook_usage || !user.notebook_usage.reset_at) {
+    user.notebook_usage = {
+      count: 0,
+      reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    };
+  } else if (new Date() > new Date(user.notebook_usage.reset_at)) {
+    user.notebook_usage.count = 0;
+    user.notebook_usage.reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  }
+  return user.notebook_usage;
+};
+
+const requireNotebookAccess = (req, res, next) => {
+  const dailyLimit = getNotebookDailyLimit(req.user);
+  if (dailyLimit > 0) {
     return next();
   }
- 
-  if (req.user && req.user.plan === 'pro_max') {
-    return next();
-  }
-  
+
   return res.status(403).json({
     success: false,
     requiresUpgrade: true,
-    requiredPlan: 'pro_max',
-    message: 'Notebook LLM is exclusively available on the Premium (Pro Max) plan. Please upgrade to access this feature.',
+    limitReached: false,
+    notebookErrorType: 'trial_locked',
+    message: 'Notebook LLM is not available on the Limited Trial plan. Please upgrade to Standard or Premium.',
   });
 };
 
-// Apply protect and requireProMaxPlan to all Notebook LLM endpoints
+// Apply protect to all Notebook LLM endpoints
 router.use(protect);
-router.use(requireProMaxPlan);
+
+// 0. Get current Notebook LLM daily usage & limit (accessible to all authenticated users)
+router.get('/usage', async (req, res) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+    const maxLimit = getNotebookDailyLimit(user);
+    const usage = ensureNotebookUsageWindow(user);
+    if (user.isModified('notebook_usage')) {
+      await user.save();
+    }
+    res.json({
+      success: true,
+      usedCount: usage.count || 0,
+      maxLimit,
+      plan: user.plan,
+      isTrialing: user.subscription_status === 'trialing',
+    });
+  } catch (error) {
+    console.error('Error fetching notebook usage:', error);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+// Apply requireNotebookAccess to all subsequent Notebook LLM endpoints
+router.use(requireNotebookAccess);
 
 // 1. Get all notebooks for the authenticated user with optional pagination (Filter out REMOVED sources)
 router.get('/', async (req, res) => {
@@ -553,6 +608,39 @@ router.post('/:id/chats/:chatId/message', protect, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Prompt cannot be empty.' });
     }
 
+    // Daily request limit check (Standard: 50/day, Premium: 100/day)
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+    const maxLimit = getNotebookDailyLimit(user);
+    if (maxLimit <= 0) {
+      return res.status(403).json({
+        success: false,
+        requiresUpgrade: true,
+        limitReached: false,
+        notebookErrorType: 'trial_locked',
+        message: 'Notebook LLM is not available on the Limited Trial plan. Please upgrade to Standard or Premium.',
+      });
+    }
+    const usage = ensureNotebookUsageWindow(user);
+    if ((usage.count || 0) >= maxLimit) {
+      const plan = (user.plan || '').toLowerCase().trim();
+      const isProMax = plan === 'pro_max' || plan === 'premium';
+      return res.status(429).json({
+        success: false,
+        limitReached: true,
+        requiresUpgrade: !isProMax,
+        notebookErrorType: isProMax ? 'pro_max_limit' : 'pro_limit',
+        plan: user.plan,
+        usedCount: usage.count,
+        maxLimit,
+        message: isProMax
+          ? `You've used all ${maxLimit} Notebook LLM requests for today on your Premium plan.`
+          : `You've used all ${maxLimit} Notebook LLM requests for today on your Standard plan.`,
+      });
+    }
+
     const notebook = await Notebook.findOne({ _id: req.params.id, userId });
     const chat = await NotebookChat.findOne({ _id: req.params.chatId, notebookId: req.params.id, userId });
 
@@ -801,6 +889,9 @@ ${textSourcesBlock}
             chat.messages.push({ role: 'assistant', content: streamedText, createdAt: new Date() });
             await chat.save();
 
+            usage.count = (usage.count || 0) + 1;
+            await user.save();
+
             const telemetry = new NotebookTelemetry({
               notebookId: notebook._id,
               chatId: chat._id,
@@ -906,6 +997,9 @@ ${textSourcesBlock}
       createdAt: new Date(),
     });
     await chat.save();
+
+    usage.count = (usage.count || 0) + 1;
+    await user.save();
 
     // 9. Persist Usage & Telemetry
     const latency = Date.now() - startTime;

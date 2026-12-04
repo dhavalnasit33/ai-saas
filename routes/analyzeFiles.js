@@ -8,8 +8,82 @@ const fs = require("fs");
 const { default: OpenAI } = require("openai");
 const AnalyzeFile = require("../models/AnalyzeFile");
 const SharedAnalyzeItem = require("../models/SharedAnalyzeItem");
+const User = require("../models/User");
 const PptxGenJS = require("pptxgenjs");
 const { protect } = require("../middleware/auth");
+
+// Analyze Files Access & Daily Limits:
+// - 7-Day Trial (subscription_status === 'trialing'): Allowed (50/day, or 100/day if pro_max)
+// - Limited Trial / Basic / Free users: No access
+// - Standard (pro / standard / lite): 50 requests/day
+// - Premium (pro_max / premium): 100 requests/day
+const getAnalyzeFilesDailyLimit = (user) => {
+  if (!user) return 0;
+  const plan = (user.plan || "basic").toLowerCase().trim();
+  if (user.subscription_status === "trialing") {
+    return plan === "pro_max" || plan === "premium" ? 100 : 50;
+  }
+  if (plan === "pro_max" || plan === "premium") return 100;
+  if (plan === "pro" || plan === "standard" || plan === "lite") return 50;
+  return 0;
+};
+
+const ensureAnalyzeFilesUsageWindow = (user) => {
+  if (!user.analyze_files_usage || !user.analyze_files_usage.reset_at) {
+    user.analyze_files_usage = {
+      count: 0,
+      reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    };
+  } else if (new Date() > new Date(user.analyze_files_usage.reset_at)) {
+    user.analyze_files_usage.count = 0;
+    user.analyze_files_usage.reset_at = new Date(
+      Date.now() + 24 * 60 * 60 * 1000,
+    );
+  }
+  return user.analyze_files_usage;
+};
+
+const requireAnalyzeFilesAccess = (req, res, next) => {
+  const dailyLimit = getAnalyzeFilesDailyLimit(req.user);
+  if (dailyLimit > 0) {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    requiresUpgrade: true,
+    limitReached: false,
+    analyzeErrorType: "trial_locked",
+    message:
+      "Analyze Files & Data is not available on the Limited Trial plan. Upgrade to Standard or Premium.",
+  });
+};
+
+router.get("/usage", protect, async (req, res) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    }
+    const maxLimit = getAnalyzeFilesDailyLimit(user);
+    const usage = ensureAnalyzeFilesUsageWindow(user);
+    if (user.isModified("analyze_files_usage")) {
+      await user.save();
+    }
+    res.json({
+      success: true,
+      usedCount: usage.count || 0,
+      maxLimit,
+      plan: user.plan,
+      isTrialing: user.subscription_status === "trialing",
+    });
+  } catch (err) {
+    console.error("Error fetching Analyze Files usage:", err);
+    res.status(500).json({ success: false, message: "Server error" });
+  }
+});
 const {
   parseUploadedFile,
   estimateTokens,
@@ -87,21 +161,49 @@ function isSafePublicUrl(inputUrl) {
 router.post(
   "/upload-and-create",
   protect,
+  requireAnalyzeFilesAccess,
   upload.any(),
   async (req, res) => {
     try {
       const userId = req.user._id || req.user.id;
+      const user = await User.findById(userId);
+      if (!user) {
+        return res
+          .status(404)
+          .json({ success: false, message: "User not found" });
+      }
+      const maxLimit = getAnalyzeFilesDailyLimit(user);
+      const usage = ensureAnalyzeFilesUsageWindow(user);
+      if ((usage.count || 0) >= maxLimit) {
+        const plan = (user.plan || "").toLowerCase().trim();
+        const isProMax = plan === "pro_max" || plan === "premium";
+        return res.status(429).json({
+          success: false,
+          limitReached: true,
+          requiresUpgrade: !isProMax,
+          analyzeErrorType: isProMax ? "pro_max_limit" : "pro_limit",
+          plan: user.plan,
+          usedCount: usage.count,
+          maxLimit,
+          message: isProMax
+            ? `You've used all ${maxLimit} Analyze Files & Data requests for today on your Premium plan.`
+            : `You've used all ${maxLimit} Analyze Files & Data requests for today on your Standard plan.`,
+        });
+      }
+
       const rawFiles = req.files && req.files.length > 0 ? req.files : (req.file ? [req.file] : []);
 
       if (rawFiles.length === 0) {
         return res.status(400).json({
           success: false,
-          message: "No file uploaded. Please select up to 5 supported files.",
+          message: "No file uploaded. Please select supported files.",
         });
       }
 
-      // Limit to max 5 files
-      const filesToProcess = rawFiles.slice(0, 5);
+      const userPlan = (user.plan || "").toLowerCase().trim();
+      const maxFilesAllowed =
+        userPlan === "pro_max" || userPlan === "premium" ? 10 : 5;
+      const filesToProcess = rawFiles.slice(0, maxFilesAllowed);
       const rawInitial = (
         req.body.prompt ||
         req.body.initialPrompt ||
@@ -271,7 +373,7 @@ router.post(
  * 2. Create Session from Pasted Text or URL
  * POST /api/analyze-files/create-from-text
  */
-router.post("/create-from-text", protect, async (req, res) => {
+router.post("/create-from-text", protect, requireAnalyzeFilesAccess, async (req, res) => {
   try {
     const userId = req.user._id || req.user.id;
     const { text, url, prompt } = req.body;
@@ -609,7 +711,7 @@ const thesysClient = new OpenAI({
  * 7. Send Message & Stream Generative UI Analysis (Thesys C1)
  * POST /api/analyze-files/chats/:id/message
  */
-router.post("/chats/:id/message", protect, async (req, res) => {
+router.post("/chats/:id/message", protect, requireAnalyzeFilesAccess, async (req, res) => {
   try {
     const userId = req.user._id || req.user.id;
     const rawPrompt = req.body.prompt;
@@ -623,6 +725,41 @@ router.post("/chats/:id/message", protect, async (req, res) => {
       return res
         .status(400)
         .json({ success: false, message: "Prompt cannot be empty." });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    }
+    const maxLimit = getAnalyzeFilesDailyLimit(user);
+    if (maxLimit <= 0) {
+      return res.status(403).json({
+        success: false,
+        requiresUpgrade: true,
+        limitReached: false,
+        analyzeErrorType: "trial_locked",
+        message:
+          "Analyze Files & Data is not available on the Limited Trial plan.",
+      });
+    }
+    const usage = ensureAnalyzeFilesUsageWindow(user);
+    if ((usage.count || 0) >= maxLimit) {
+      const plan = (user.plan || "").toLowerCase().trim();
+      const isProMax = plan === "pro_max" || plan === "premium";
+      return res.status(429).json({
+        success: false,
+        limitReached: true,
+        requiresUpgrade: !isProMax,
+        analyzeErrorType: isProMax ? "pro_max_limit" : "pro_limit",
+        plan: user.plan,
+        usedCount: usage.count,
+        maxLimit,
+        message: isProMax
+          ? `You've used all ${maxLimit} Analyze Files & Data requests for today on your Premium plan.`
+          : `You've used all ${maxLimit} Analyze Files & Data requests for today on your Standard plan.`,
+      });
     }
     const analyzeFile = await AnalyzeFile.findOne({
       _id: req.params.id,
@@ -1226,6 +1363,8 @@ CRITICAL: Ground all figures 100% in the uploaded data.`;
       });
       analyzeFile.updatedAt = new Date();
       await analyzeFile.save();
+      usage.count = (usage.count || 0) + 1;
+      await user.save();
       res.write("\n\n");
       if (res.flush) res.flush();
       return res.end();
@@ -1266,6 +1405,8 @@ CRITICAL: Ground all figures 100% in the uploaded data.`;
       });
       analyzeFile.updatedAt = new Date();
       await analyzeFile.save();
+      usage.count = (usage.count || 0) + 1;
+      await user.save();
       return res.json({
         success: true,
         reply: replyText,

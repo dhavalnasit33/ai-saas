@@ -754,6 +754,264 @@ router.get("/text-generation-limit-status", protect, async (req, res) => {
   }
 });
 
+const isWebSearchToolRequest = (body = {}) => {
+  return body.source === "web-search";
+};
+
+const getWebSearchLimit = (user) => {
+  if (!user) return 0;
+  const plan = (user.plan || "").toLowerCase().trim();
+  const isLimitedTrial =
+    user.subscription_status === "trialing" ||
+    plan === "basic" ||
+    plan === "free" ||
+    plan === "trial" ||
+    plan === "";
+  if (isLimitedTrial) return 0;
+  if (plan === "pro_max" || plan === "premium") return 100;
+  if (plan === "standard" || plan === "pro" || plan === "lite") {
+    return 50;
+  }
+  return 0;
+};
+
+const ensureWebSearchWindow = (user) => {
+  const usageField = "web_search_usage";
+  if (!user[usageField] || !user[usageField].reset_at) {
+    user[usageField] = {
+      count: 0,
+      reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    };
+  } else if (new Date() > new Date(user[usageField].reset_at)) {
+    user[usageField].count = 0;
+    user[usageField].reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  }
+  return user[usageField];
+};
+
+const checkWebSearchLimit = async (req, res, next) => {
+  if (!isWebSearchToolRequest(req.body)) return next();
+  if (!req.user || !req.user.id) return next();
+
+  try {
+    const user = await User.findById(req.user.id);
+    if (!user) return next();
+
+    const limit = getWebSearchLimit(user);
+    if (limit <= 0) {
+      return res.status(403).json({
+        success: false,
+        limitReached: true,
+        limitType: "daily_web_search_limit",
+        plan: user.plan,
+        limit: 0,
+        isLimitedTrial: true,
+        message: "AI Web Search is not available on the Limited Trial plan. Please upgrade to Standard or Premium.",
+      });
+    }
+
+    const usage = ensureWebSearchWindow(user);
+    if (usage.count >= limit) {
+      return res.status(429).json({
+        success: false,
+        limitReached: true,
+        limitType: "daily_web_search_limit",
+        plan: user.plan,
+        limit,
+        currentUsage: usage.count,
+        message: `You have reached your daily limit of ${limit} AI Web Search requests.`,
+      });
+    }
+    next();
+  } catch (error) {
+    console.error("Web search limit check error:", error);
+    next();
+  }
+};
+
+router.get("/web-search-limit-status", protect, async (req, res) => {
+  try {
+    if (!req.user || !req.user.id) {
+      return res.json({
+        success: true,
+        limitReached: true,
+        currentUsage: 0,
+        limit: 0,
+        isLimitedTrial: true,
+      });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.json({
+        success: true,
+        limitReached: true,
+        currentUsage: 0,
+        limit: 0,
+        isLimitedTrial: true,
+      });
+    }
+
+    const limit = getWebSearchLimit(user);
+    const isLimitedTrial = limit <= 0;
+    const usage = ensureWebSearchWindow(user);
+    const currentCount = usage.count || 0;
+
+    if (user.isModified("web_search_usage")) {
+      await user.save();
+    }
+
+    return res.json({
+      success: true,
+      limitReached: limit <= 0 || currentCount >= limit,
+      currentUsage: currentCount,
+      limit,
+      plan: user.plan,
+      isLimitedTrial,
+    });
+  } catch (error) {
+    console.error("Error in web-search-limit-status:", error);
+    return res.json({
+      success: true,
+      limitReached: false,
+      currentUsage: 0,
+      limit: 50,
+      isLimitedTrial: false,
+    });
+  }
+});
+
+const isDeepResearchToolRequest = (body = {}) => {
+  return body.source === "deep-research";
+};
+
+const getDeepResearchLimit = (user) => {
+  if (!user) return 0;
+  const plan = (user.plan || "").toLowerCase().trim();
+  if (user.subscription_status === "trialing") {
+    if (plan === "pro_max" || plan === "premium") return 100;
+    return 50;
+  }
+  const isLimitedTrial =
+    plan === "basic" ||
+    plan === "free" ||
+    plan === "trial" ||
+    plan === "";
+  if (isLimitedTrial) return 0;
+  if (plan === "pro_max" || plan === "premium") return 100;
+  if (plan === "standard" || plan === "pro" || plan === "lite") {
+    return 50;
+  }
+  return 0;
+};
+
+const ensureDeepResearchWindow = (user) => {
+  const usageField = "deep_research_usage";
+  if (!user[usageField] || !user[usageField].reset_at) {
+    user[usageField] = {
+      count: 0,
+      reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    };
+  } else if (new Date() > new Date(user[usageField].reset_at)) {
+    user[usageField].count = 0;
+    user[usageField].reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  }
+  return user[usageField];
+};
+
+const checkDeepResearchLimit = async (req, res, next) => {
+  if (!isDeepResearchToolRequest(req.body)) return next();
+  if (!req.user || !req.user.id) return next();
+
+  try {
+    const user = await User.findById(req.user.id);
+    if (!user) return next();
+
+    const limit = getDeepResearchLimit(user);
+    if (limit <= 0) {
+      return res.status(403).json({
+        success: false,
+        limitReached: true,
+        limitType: "daily_deep_research_limit",
+        plan: user.plan,
+        limit: 0,
+        isLimitedTrial: true,
+        message:
+          "Deep Research is not available on the Limited Trial plan. Please upgrade to Standard or Premium.",
+      });
+    }
+
+    const usage = ensureDeepResearchWindow(user);
+    if (usage.count >= limit) {
+      return res.status(429).json({
+        success: false,
+        limitReached: true,
+        limitType: "daily_deep_research_limit",
+        plan: user.plan,
+        limit,
+        currentUsage: usage.count,
+        message: `You have reached your daily limit of ${limit} Deep Research requests.`,
+      });
+    }
+    next();
+  } catch (error) {
+    console.error("Deep research limit check error:", error);
+    next();
+  }
+};
+
+router.get("/deep-research-limit-status", protect, async (req, res) => {
+  try {
+    if (!req.user || !req.user.id) {
+      return res.json({
+        success: true,
+        limitReached: true,
+        currentUsage: 0,
+        limit: 0,
+        isLimitedTrial: true,
+      });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.json({
+        success: true,
+        limitReached: true,
+        currentUsage: 0,
+        limit: 0,
+        isLimitedTrial: true,
+      });
+    }
+
+    const limit = getDeepResearchLimit(user);
+    const isLimitedTrial = limit <= 0;
+    const usage = ensureDeepResearchWindow(user);
+    const currentCount = usage.count || 0;
+
+    if (user.isModified("deep_research_usage")) {
+      await user.save();
+    }
+
+    return res.json({
+      success: true,
+      limitReached: limit <= 0 || currentCount >= limit,
+      currentUsage: currentCount,
+      limit,
+      plan: user.plan,
+      isLimitedTrial,
+    });
+  } catch (error) {
+    console.error("Error in deep-research-limit-status:", error);
+    return res.json({
+      success: true,
+      limitReached: false,
+      currentUsage: 0,
+      limit: 50,
+      isLimitedTrial: false,
+    });
+  }
+});
+
 function getMultiChatLimit(user) {
   if (!user) return 0;
   const plan = (user.plan || "").toLowerCase().trim();
@@ -3755,6 +4013,8 @@ router.post(
   aiGenerationLimiter,
   checkCombinedChatLimit,
   checkTextGenerationLimit,
+  checkWebSearchLimit,
+  checkDeepResearchLimit,
   async (req, res) => {
     let heartbeat = null; // Define outside
     let cleanupHeartbeat = null;
@@ -3972,6 +4232,24 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
                 textUsage.count = Math.min(textLimit, textUsage.count + 1);
                 if (req.body.promptId) {
                   textUsage.last_prompt_id = req.body.promptId;
+                }
+              } else if (req.user && isWebSearchToolRequest(req.body)) {
+                const webLimit = getWebSearchLimit(user);
+                if (webLimit > 0) {
+                  const webUsage = ensureWebSearchWindow(user);
+                  webUsage.count = Math.min(webLimit, webUsage.count + 1);
+                  if (req.body.promptId) {
+                    webUsage.last_prompt_id = req.body.promptId;
+                  }
+                }
+              } else if (req.user && isDeepResearchToolRequest(req.body)) {
+                const deepLimit = getDeepResearchLimit(user);
+                if (deepLimit > 0) {
+                  const deepUsage = ensureDeepResearchWindow(user);
+                  deepUsage.count = Math.min(deepLimit, deepUsage.count + 1);
+                  if (req.body.promptId) {
+                    deepUsage.last_prompt_id = req.body.promptId;
+                  }
                 }
               }
 
