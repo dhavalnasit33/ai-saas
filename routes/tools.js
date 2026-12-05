@@ -33,7 +33,11 @@ const {
 const AIProvider = require("../models/AIProvider");
 
 // Helper to deduct video credits: Monthly first, then Top-up
-async function deductVideoCreditsHelper(userId, totalCost, isSuperAdmin = false) {
+async function deductVideoCreditsHelper(
+  userId,
+  totalCost,
+  isSuperAdmin = false,
+) {
   if (isSuperAdmin || totalCost <= 0) return null;
   const user = await User.findById(userId);
   if (!user) return null;
@@ -53,14 +57,16 @@ async function deductVideoCreditsHelper(userId, totalCost, isSuperAdmin = false)
 
   // 2. Top-up credits for remaining
   if (remainingToDeduct > 0 && (user.topup_video_credits || 0) > 0) {
-    user.topup_video_credits = Math.max(0, user.topup_video_credits - remainingToDeduct);
+    user.topup_video_credits = Math.max(
+      0,
+      user.topup_video_credits - remainingToDeduct,
+    );
     remainingToDeduct = 0;
   }
 
   await user.save();
   return user;
 }
-
 
 function extractLatestUserMessage(prompt) {
   if (!prompt || typeof prompt !== "string") return "";
@@ -534,17 +540,28 @@ const checkCombinedChatLimit = async (req, res, next) => {
     const user = await User.findById(userId);
     if (!user) return next();
 
-    const isMultiChat = req.body?.source && req.body.source.startsWith("multi-chat");
+    const isMultiChat =
+      req.body?.source && req.body.source.startsWith("multi-chat");
     let limit;
-    const usageField = isMultiChat ? "multi_chat_usage" : "combined_chat_text_usage";
+    const usageField = isMultiChat
+      ? "multi_chat_usage"
+      : "combined_chat_text_usage";
 
     if (isMultiChat) {
       limit = getMultiChatLimit(user);
     } else {
       // COMBINED TEXT LIMITS (Single Chat)
-      const isLimitedTrial = user.plan === "basic" || !user.has_paid_once && (user.plan === "basic" || !user.subscription_status);
+      const isLimitedTrial =
+        user.plan === "basic" ||
+        (!user.has_paid_once &&
+          (user.plan === "basic" || !user.subscription_status));
       if (user.plan === "pro_max" || user.plan === "premium") limit = 100;
-      else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") {
+      else if (
+        user.plan === "pro" ||
+        user.plan === "standard" ||
+        user.plan === "lite" ||
+        user.subscription_status === "trialing"
+      ) {
         limit = 50;
       } else if (isLimitedTrial || user.plan === "basic") {
         limit = 5; // Limited trial user daily limit: 5 messages
@@ -629,7 +646,8 @@ const checkTextGenerationLimit = async (req, res, next) => {
     if (usage.count >= limit) {
       const isLimitedTrial =
         user.plan === "basic" ||
-        (!user.has_paid_once && (user.plan === "basic" || !user.subscription_status));
+        (!user.has_paid_once &&
+          (user.plan === "basic" || !user.subscription_status));
       return res.status(429).json({
         success: false,
         limitReached: true,
@@ -653,27 +671,46 @@ const router = express.Router();
 // Route to check daily chat limit status without executing generation
 router.get("/chat-limit-status", protect, async (req, res) => {
   try {
-      const userId = req.user
-    ? req.user.id
-    : req.guestUser
-      ? req.guestUser._id
-      : null;
-  if (!userId) return next();
+    const userId = req.user
+      ? req.user.id
+      : req.guestUser
+        ? req.guestUser._id
+        : null;
+    if (!userId) return next();
 
     if (!userId) {
-      return res.json({ success: true, limitReached: false, currentUsage: 0, limit: 5 });
+      return res.json({
+        success: true,
+        limitReached: false,
+        currentUsage: 0,
+        limit: 5,
+      });
     }
 
     const user = await User.findById(userId);
     if (!user) {
-      return res.json({ success: true, limitReached: false, currentUsage: 0, limit: 5 });
+      return res.json({
+        success: true,
+        limitReached: false,
+        currentUsage: 0,
+        limit: 5,
+      });
     }
 
     let limit = 5;
     const usageField = "combined_chat_text_usage";
-    const isLimitedTrial = user.plan === "basic" || (!user.has_paid_once && (user.plan === "basic" || !user.subscription_status));
+    const isLimitedTrial =
+      user.plan === "basic" ||
+      (!user.has_paid_once &&
+        (user.plan === "basic" || !user.subscription_status));
     if (user.plan === "pro_max" || user.plan === "premium") limit = 100;
-    else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") limit = 50;
+    else if (
+      user.plan === "pro" ||
+      user.plan === "standard" ||
+      user.plan === "lite" ||
+      user.subscription_status === "trialing"
+    )
+      limit = 50;
     else if (isLimitedTrial || user.plan === "basic") limit = 5;
     else limit = 5;
 
@@ -694,7 +731,12 @@ router.get("/chat-limit-status", protect, async (req, res) => {
     });
   } catch (error) {
     console.error("Error in chat-limit-status:", error);
-    return res.json({ success: true, limitReached: false, currentUsage: 0, limit: 5 });
+    return res.json({
+      success: true,
+      limitReached: false,
+      currentUsage: 0,
+      limit: 5,
+    });
   }
 });
 
@@ -725,7 +767,8 @@ router.get("/text-generation-limit-status", protect, async (req, res) => {
     const limit = getTextGenerationLimit(user);
     const isLimitedTrial =
       user.plan === "basic" ||
-      (!user.has_paid_once && (user.plan === "basic" || !user.subscription_status));
+      (!user.has_paid_once &&
+        (user.plan === "basic" || !user.subscription_status));
 
     let currentCount = 0;
     if (user.text_generation_usage && user.text_generation_usage.reset_at) {
@@ -806,7 +849,8 @@ const checkWebSearchLimit = async (req, res, next) => {
         plan: user.plan,
         limit: 0,
         isLimitedTrial: true,
-        message: "AI Web Search is not available on the Limited Trial plan. Please upgrade to Standard or Premium.",
+        message:
+          "AI Web Search is not available on the Limited Trial plan. Please upgrade to Standard or Premium.",
       });
     }
 
@@ -893,10 +937,7 @@ const getDeepResearchLimit = (user) => {
     return 50;
   }
   const isLimitedTrial =
-    plan === "basic" ||
-    plan === "free" ||
-    plan === "trial" ||
-    plan === "";
+    plan === "basic" || plan === "free" || plan === "trial" || plan === "";
   if (isLimitedTrial) return 0;
   if (plan === "pro_max" || plan === "premium") return 100;
   if (plan === "standard" || plan === "pro" || plan === "lite") {
@@ -1015,14 +1056,8 @@ router.get("/deep-research-limit-status", protect, async (req, res) => {
 function getMultiChatLimit(user) {
   if (!user) return 0;
   const plan = (user.plan || "").toLowerCase().trim();
-  const isLimitedTrial =
-    plan === "basic" ||
-    plan === "free" ||
-    plan === "" ||
-    (!user.has_paid_once && (plan === "basic" || !user.subscription_status));
-  if (isLimitedTrial) return 0;
-  if (plan === "standard" || plan === "pro" || plan === "lite") return 20;
   if (plan === "pro_max" || plan === "premium") return 50;
+  if (plan === "standard" || plan === "pro" || plan === "lite") return 20;
   return 0;
 }
 
@@ -2048,7 +2083,7 @@ const calculateVideoCreditCost = (
     // Runway
     "gen4.5": 10,
     "gen-4.5": 10,
-    "gen4_turbo": 5,
+    gen4_turbo: 5,
 
     // Kling Models (Audio ON / OFF rates)
     "kling-o3-standard": {
@@ -2259,10 +2294,15 @@ router.post(
     const referenceImageFiles = [];
 
     for (const f of files) {
-      const isVideoMime = (f.mimetype && f.mimetype.startsWith("video/")) || 
-                          /\.(mp4|mov|avi|webm|mkv)$/i.test(f.originalname || "");
+      const isVideoMime =
+        (f.mimetype && f.mimetype.startsWith("video/")) ||
+        /\.(mp4|mov|avi|webm|mkv)$/i.test(f.originalname || "");
 
-      if (f.fieldname.startsWith("video") || f.fieldname === "background" || isVideoMime) {
+      if (
+        f.fieldname.startsWith("video") ||
+        f.fieldname === "background" ||
+        isVideoMime
+      ) {
         videoFile = f;
       } else if (f.fieldname === "image" || f.fieldname === "file") {
         imageFile = f;
@@ -2566,7 +2606,10 @@ router.post(
 
         // Step 2: Use top-up video credits for any remaining amount
         if (remainingToDeduct > 0 && user.topup_video_credits > 0) {
-          user.topup_video_credits = Math.max(0, user.topup_video_credits - remainingToDeduct);
+          user.topup_video_credits = Math.max(
+            0,
+            user.topup_video_credits - remainingToDeduct,
+          );
           remainingToDeduct = 0;
         }
 
@@ -4101,7 +4144,7 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
 
       // Save user message asynchronously without blocking stream connection
       ChatService.addUserMessage(chat._id, userId, messageToSend).catch((err) =>
-        console.error("Error saving user message:", err)
+        console.error("Error saving user message:", err),
       );
 
       res.writeHead(200, {
@@ -4138,8 +4181,11 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
 
       // Dynamically calculate max_tokens based on requested word count
       const calculatedMaxTokens = wordcount
-        ? Math.max(Number(max_tokens) || 4000, Math.min(8192, Math.round(Number(wordcount) * 2.0) + 600))
-        : (Number(max_tokens) || 4000);
+        ? Math.max(
+            Number(max_tokens) || 4000,
+            Math.min(8192, Math.round(Number(wordcount) * 2.0) + 600),
+          )
+        : Number(max_tokens) || 4000;
 
       await generateStreamingAIResponse(
         prompt,
@@ -4184,8 +4230,12 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
               );
 
               // Increment request count ONLY on successful AI response
-              const isMultiChat = req.body?.source && req.body.source.startsWith("multi-chat");
-              const isText = !isMultiChat && req.body?.source && req.body.source.includes("-text");
+              const isMultiChat =
+                req.body?.source && req.body.source.startsWith("multi-chat");
+              const isText =
+                !isMultiChat &&
+                req.body?.source &&
+                req.body.source.includes("-text");
               if (isMultiChat) {
                 const multiLimit = getMultiChatLimit(user);
                 const usageField = "multi_chat_usage";
@@ -4197,9 +4247,14 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
                 }
                 if (new Date() > user[usageField].reset_at) {
                   user[usageField].count = 0;
-                  user[usageField].reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                  user[usageField].reset_at = new Date(
+                    Date.now() + 24 * 60 * 60 * 1000,
+                  );
                 }
-                user[usageField].count = Math.min(multiLimit, user[usageField].count + 1);
+                user[usageField].count = Math.min(
+                  multiLimit,
+                  user[usageField].count + 1,
+                );
                 if (req.body.promptId) {
                   user[usageField].last_prompt_id = req.body.promptId;
                 }
@@ -4213,16 +4268,31 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
                 }
                 if (new Date() > user[usageField].reset_at) {
                   user[usageField].count = 0;
-                  user[usageField].reset_at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                  user[usageField].reset_at = new Date(
+                    Date.now() + 24 * 60 * 60 * 1000,
+                  );
                 }
                 let userLimit = 100;
-                const isLimitedTrial = user.plan === "basic" || !user.has_paid_once && (user.plan === "basic" || !user.subscription_status);
-                if (user.plan === "pro_max" || user.plan === "premium") userLimit = 100;
-                else if (user.plan === "pro" || user.plan === "standard" || user.plan === "lite" || user.subscription_status === "trialing") userLimit = 50;
+                const isLimitedTrial =
+                  user.plan === "basic" ||
+                  (!user.has_paid_once &&
+                    (user.plan === "basic" || !user.subscription_status));
+                if (user.plan === "pro_max" || user.plan === "premium")
+                  userLimit = 100;
+                else if (
+                  user.plan === "pro" ||
+                  user.plan === "standard" ||
+                  user.plan === "lite" ||
+                  user.subscription_status === "trialing"
+                )
+                  userLimit = 50;
                 else if (isLimitedTrial || user.plan === "basic") userLimit = 5;
                 else userLimit = 5;
 
-                user[usageField].count = Math.min(userLimit, user[usageField].count + 1);
+                user[usageField].count = Math.min(
+                  userLimit,
+                  user[usageField].count + 1,
+                );
                 if (req.body.promptId) {
                   user[usageField].last_prompt_id = req.body.promptId;
                 }
@@ -4265,7 +4335,10 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
               search_results: searchResults || result.search_results || null,
             };
 
-            const safeResponseText = (result.fullResponse && result.fullResponse.trim()) ? result.fullResponse : "No response generated.";
+            const safeResponseText =
+              result.fullResponse && result.fullResponse.trim()
+                ? result.fullResponse
+                : "No response generated.";
 
             await ChatService.addAssistantMessage(
               chat._id,
@@ -4355,9 +4428,12 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
             lowerErrMsg.includes("image input") ||
             lowerErrMsg.includes("filter by image") ||
             lowerErrMsg.includes("no endpoints found that support image") ||
-            (imageUrl && (lowerErrMsg.includes("404") || lowerErrMsg.includes("not found")))
+            (imageUrl &&
+              (lowerErrMsg.includes("404") ||
+                lowerErrMsg.includes("not found")))
           ) {
-            clientErrMsg = "This model does not support image analysis. Please try a vision-supported model like ChatGPT, Gemini, Claude, or Grok.";
+            clientErrMsg =
+              "This model does not support image analysis. Please try a vision-supported model like ChatGPT, Gemini, Claude, or Grok.";
           }
 
           res.write(
@@ -4388,9 +4464,11 @@ TARGET LENGTH: Aim for approximately ${wordcount} words in your response. Provid
         lowerErrMsg.includes("image input") ||
         lowerErrMsg.includes("filter by image") ||
         lowerErrMsg.includes("no endpoints found that support image") ||
-        (req.body.imageUrl && (lowerErrMsg.includes("404") || lowerErrMsg.includes("not found")))
+        (req.body.imageUrl &&
+          (lowerErrMsg.includes("404") || lowerErrMsg.includes("not found")))
       ) {
-        clientErrMsg = "This model does not support image analysis. Please try a vision-supported model like ChatGPT, Gemini, Claude, or Grok.";
+        clientErrMsg =
+          "This model does not support image analysis. Please try a vision-supported model like ChatGPT, Gemini, Claude, or Grok.";
       }
 
       // Only send error response if headers haven't been sent
@@ -4490,7 +4568,8 @@ router.post(
                   response_time: responseTime,
                   provider: result.provider,
                   model: result.model,
-                  search_results: searchResults || result.search_results || null,
+                  search_results:
+                    searchResults || result.search_results || null,
                 })}\n\n`,
               );
 
@@ -4952,7 +5031,6 @@ router.post(
     const imageFile2 =
       req.files && req.files["image2"] ? req.files["image2"][0] : null;
 
-   
     if (!prompt || typeof prompt !== "string" || prompt.trim() === "") {
       return res.status(400).json({
         success: false,
@@ -5119,17 +5197,58 @@ function sanitizeGoogleVideoPrompt(rawPrompt) {
 
   // 1. Replace sensitive journalism/broadcast/fake news triggers that trip Google's misinformation filter
   const replacements = [
-    { pattern: /\b(broadcast-quality\s+news-style|news-style|news\s+story|breaking\s+news|tv\s+news|daily\s+news)\b/gi, replacement: "professional informative showcase" },
-    { pattern: /\b(news\s+anchor\s+voiceover|news\s+anchor|news\s+reporter|anchorperson|anchor\b)/gi, replacement: "narrator voiceover" },
-    { pattern: /\b(broadcast\s+television\s+lighting|broadcast\s+lighting)\b/gi, replacement: "professional studio lighting" },
-    { pattern: /\b(authoritative\s+newsroom\s+pacing|newsroom\s+pacing|newsroom\b)/gi, replacement: "crisp documentary pacing" },
-    { pattern: /\b(crisp\s+digital\s+news\s+infographics|news\s+infographics|news\s+graphics)\b/gi, replacement: "crisp modern motion infographics" },
-    { pattern: /\b(subtle\s+headline\s+tickers|headline\s+ticker|headline\s+tickers|news\s+ticker|ticker\b)/gi, replacement: "subtle title overlays" },
-    { pattern: /\b(high\s+journalistic\s+production\s+value|journalistic\s+production|journalism\b|journalistic\b)/gi, replacement: "high-end cinematic production value" },
-    { pattern: /\b(tv\s+broadcast-inspired\s+presentation|broadcast-inspired\s+presentation|broadcast-inspired\b)/gi, replacement: "engaging studio presentation" },
-    { pattern: /\b(news\s+category|news\s+package)\b/gi, replacement: "presentation category" },
-    { pattern: /\b(investigative\s+report|breaking\s+bulletin|bulletin\b)/gi, replacement: "special documentary feature" },
-    { pattern: /\b(Professional\s+Broadcast|TV\s+Broadcast|Television\s+Broadcast|News\s+Broadcast|Broadcast\b)/gi, replacement: "Professional Studio" },
+    {
+      pattern:
+        /\b(broadcast-quality\s+news-style|news-style|news\s+story|breaking\s+news|tv\s+news|daily\s+news)\b/gi,
+      replacement: "professional informative showcase",
+    },
+    {
+      pattern:
+        /\b(news\s+anchor\s+voiceover|news\s+anchor|news\s+reporter|anchorperson|anchor\b)/gi,
+      replacement: "narrator voiceover",
+    },
+    {
+      pattern: /\b(broadcast\s+television\s+lighting|broadcast\s+lighting)\b/gi,
+      replacement: "professional studio lighting",
+    },
+    {
+      pattern:
+        /\b(authoritative\s+newsroom\s+pacing|newsroom\s+pacing|newsroom\b)/gi,
+      replacement: "crisp documentary pacing",
+    },
+    {
+      pattern:
+        /\b(crisp\s+digital\s+news\s+infographics|news\s+infographics|news\s+graphics)\b/gi,
+      replacement: "crisp modern motion infographics",
+    },
+    {
+      pattern:
+        /\b(subtle\s+headline\s+tickers|headline\s+ticker|headline\s+tickers|news\s+ticker|ticker\b)/gi,
+      replacement: "subtle title overlays",
+    },
+    {
+      pattern:
+        /\b(high\s+journalistic\s+production\s+value|journalistic\s+production|journalism\b|journalistic\b)/gi,
+      replacement: "high-end cinematic production value",
+    },
+    {
+      pattern:
+        /\b(tv\s+broadcast-inspired\s+presentation|broadcast-inspired\s+presentation|broadcast-inspired\b)/gi,
+      replacement: "engaging studio presentation",
+    },
+    {
+      pattern: /\b(news\s+category|news\s+package)\b/gi,
+      replacement: "presentation category",
+    },
+    {
+      pattern: /\b(investigative\s+report|breaking\s+bulletin|bulletin\b)/gi,
+      replacement: "special documentary feature",
+    },
+    {
+      pattern:
+        /\b(Professional\s+Broadcast|TV\s+Broadcast|Television\s+Broadcast|News\s+Broadcast|Broadcast\b)/gi,
+      replacement: "Professional Studio",
+    },
     { pattern: /\b(news\b)/gi, replacement: "showcase" },
   ];
 
@@ -5225,7 +5344,8 @@ router.post(
       const durationSeconds = parseInt(duration) || 8;
       const creditCost = durationSeconds * 10;
 
-      const totalAvailCredits = (user.video_credits || 0) + (user.topup_video_credits || 0);
+      const totalAvailCredits =
+        (user.video_credits || 0) + (user.topup_video_credits || 0);
       if (!isSuperAdmin && totalAvailCredits < creditCost) {
         return res.status(402).json({
           success: false,
@@ -5364,7 +5484,10 @@ router.post(
                     });
                   }
                 } catch (upErr) {
-                  console.warn("[Google Files Upload Fallback to inline]", upErr.message);
+                  console.warn(
+                    "[Google Files Upload Fallback to inline]",
+                    upErr.message,
+                  );
                   inputParts.push({
                     type: "image",
                     data: base64Data,
@@ -5416,7 +5539,11 @@ router.post(
 
           if (videoBase64) {
             if (!isSuperAdmin) {
-              await deductVideoCreditsHelper(req.user.id, creditCost, isSuperAdmin);
+              await deductVideoCreditsHelper(
+                req.user.id,
+                creditCost,
+                isSuperAdmin,
+              );
             }
             res.set("Content-Type", "video/mp4");
             const interactionId = omniRes.data?.id || `omni_${Date.now()}`;
@@ -5427,7 +5554,9 @@ router.post(
             );
             return res.send(Buffer.from(videoBase64, "base64"));
           } else {
-            throw new Error("No video returned from Gemini Omni Interactions API");
+            throw new Error(
+              "No video returned from Gemini Omni Interactions API",
+            );
           }
         } catch (googleErr) {
           console.warn(
@@ -5438,8 +5567,7 @@ router.post(
         }
 
         // Fal.ai fallback for Veo 3.1 Fast Reference-to-Video
-        falApiKey =
-          process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO;
+        falApiKey = process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO;
         falUrl = "https://queue.fal.run/fal-ai/veo3.1/fast/reference-to-video";
 
         payload = {
@@ -5686,7 +5814,8 @@ router.post(
 
       const creditCost = extendSec * 9;
 
-      const totalAvailCredits = (user.video_credits || 0) + (user.topup_video_credits || 0);
+      const totalAvailCredits =
+        (user.video_credits || 0) + (user.topup_video_credits || 0);
       if (!isSuperAdmin && totalAvailCredits < creditCost) {
         return res.status(402).json({
           success: false,
@@ -5714,13 +5843,18 @@ router.post(
       if (req.body.videoBase64) {
         let b64 = req.body.videoBase64.trim();
         if (b64.startsWith("data:")) {
-          uploadedVideoMime = b64.substring(b64.indexOf(":") + 1, b64.indexOf(";")) || "video/mp4";
+          uploadedVideoMime =
+            b64.substring(b64.indexOf(":") + 1, b64.indexOf(";")) ||
+            "video/mp4";
           b64 = b64.split(",")[1];
         }
         uploadedVideoBase64 = b64;
       }
 
-      let targetGoogleUri = (googleVideoUri && typeof googleVideoUri === "string") ? googleVideoUri.trim() : null;
+      let targetGoogleUri =
+        googleVideoUri && typeof googleVideoUri === "string"
+          ? googleVideoUri.trim()
+          : null;
       if (targetGoogleUri && !targetGoogleUri.includes(":download")) {
         // Ensure proper Google download URI format expected by Google Veo
         targetGoogleUri = `${targetGoogleUri}:download?alt=media`;
@@ -5729,7 +5863,8 @@ router.post(
       if (!targetGoogleUri && !uploadedVideoBase64) {
         return res.status(400).json({
           success: false,
-          error: "Missing video input. Provide either a valid googleVideoUri or an initial video file/base64 buffer.",
+          error:
+            "Missing video input. Provide either a valid googleVideoUri or an initial video file/base64 buffer.",
         });
       }
 
@@ -5757,7 +5892,7 @@ router.post(
 
       // 🔥 Enrich prompt with strict camera lock, front-facing framing, absolute facial geometry and zero drift
       let extensionPrompt = `Seamless continuous continuation of the exact preceding video scene for precisely ${extendSec} seconds. Maintain the exact same camera angle, subject framing, face identity, clothing, and background without any camera shift or facial morphing. Pace the action to finish within ${extendSec} seconds.`;
-      
+
       if (prompt && prompt.trim()) {
         const cleanContext = prompt
           .replace(/CRITICAL MANDATORY INSTRUCTIONS[\s\S]*/gi, "")
@@ -5818,7 +5953,10 @@ router.post(
             });
           }
         } catch (upErr) {
-          console.warn("[Google Veo Extend Files Upload Fallback to inline]", upErr?.response?.data || upErr.message);
+          console.warn(
+            "[Google Veo Extend Files Upload Fallback to inline]",
+            upErr?.response?.data || upErr.message,
+          );
           inputParts.push({
             type: "video",
             data: uploadedVideoBase64,
@@ -5885,7 +6023,9 @@ router.post(
         );
         return res.send(Buffer.from(videoBase64, "base64"));
       } else {
-        throw new Error("No video returned from Gemini Omni Interactions API during extension.");
+        throw new Error(
+          "No video returned from Gemini Omni Interactions API during extension.",
+        );
       }
     } catch (error) {
       console.error(
@@ -5979,7 +6119,8 @@ router.post(
       const durationSeconds = parseInt(duration) || 5;
       const creditCost = durationSeconds * 9;
 
-      const totalAvailCredits = (user.video_credits || 0) + (user.topup_video_credits || 0);
+      const totalAvailCredits =
+        (user.video_credits || 0) + (user.topup_video_credits || 0);
       if (!isSuperAdmin && totalAvailCredits < creditCost) {
         return res.status(402).json({
           success: false,
@@ -6025,8 +6166,7 @@ router.post(
       }
 
       // 4. API Key & Endpoint for Veo 3.1 Fast Reference to Video
-      const falApiKey =
-        process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO
+      const falApiKey = process.env.FAL_KEY_VEO_REFERENCE_TO_VIDEO;
       const falUrl =
         "https://queue.fal.run/fal-ai/veo3.1/fast/reference-to-video";
 
@@ -6126,7 +6266,11 @@ router.post(
       // 7. Deduct credits upon success (bypassed for super admin testing)
       let updatedUser = null;
       if (!isSuperAdmin) {
-        updatedUser = await deductVideoCreditsHelper(req.user.id, creditCost, isSuperAdmin);
+        updatedUser = await deductVideoCreditsHelper(
+          req.user.id,
+          creditCost,
+          isSuperAdmin,
+        );
       } else {
         updatedUser = await User.findById(req.user.id);
       }
@@ -6134,7 +6278,9 @@ router.post(
       // 8. Send binary video response
       res.set("Content-Type", responseContentType);
       if (updatedUser) {
-        const totalRemaining = (updatedUser.video_credits || 0) + (updatedUser.topup_video_credits || 0);
+        const totalRemaining =
+          (updatedUser.video_credits || 0) +
+          (updatedUser.topup_video_credits || 0);
         res.set("x-remaining-credits", String(totalRemaining));
       }
       res.set("Access-Control-Expose-Headers", "x-remaining-credits");
@@ -6225,7 +6371,9 @@ router.post(
       // 1. Fetch user & validate subscription/credits
       const user = await User.findById(req.user.id);
       if (!user) {
-        return res.status(404).json({ success: false, error: "User not found" });
+        return res
+          .status(404)
+          .json({ success: false, error: "User not found" });
       }
 
       const superAdminEmails = [
@@ -6260,7 +6408,8 @@ router.post(
       // Billing rate for Veo 3.1 Fast 1080p (10 credits/sec)
       const creditCost = requestedSec * 10;
 
-      const totalAvailCredits = (user.video_credits || 0) + (user.topup_video_credits || 0);
+      const totalAvailCredits =
+        (user.video_credits || 0) + (user.topup_video_credits || 0);
       if (!isSuperAdmin && totalAvailCredits < creditCost) {
         return res.status(402).json({
           success: false,
@@ -6277,17 +6426,23 @@ router.post(
         const primaryFile = files[0];
         const mimetype = primaryFile.mimetype || "image/png";
         userImageUrl = `data:${mimetype};base64,${primaryFile.buffer.toString("base64")}`;
-        console.log(`[StepIntoHistory] User image converted to Base64 data URI in RAM (${primaryFile.buffer.length} bytes, type: ${mimetype})`);
+        console.log(
+          `[StepIntoHistory] User image converted to Base64 data URI in RAM (${primaryFile.buffer.length} bytes, type: ${mimetype})`,
+        );
       }
 
       if (!userImageUrl) {
         return res.status(400).json({
           success: false,
-          error: "Please upload a clear photo of yourself for Step Into History.",
+          error:
+            "Please upload a clear photo of yourself for Step Into History.",
         });
       }
 
-      console.log("[StepIntoHistory] User image ready (starts with):", userImageUrl.substring(0, 50) + "...");
+      console.log(
+        "[StepIntoHistory] User image ready (starts with):",
+        userImageUrl.substring(0, 50) + "...",
+      );
 
       // Normalize Aspect Ratio (One Source of Truth)
       let formattedAspect = "16:9";
@@ -6304,7 +6459,9 @@ router.post(
       // -------------------------------------------------------------
       // STAGE 2: Get Image Prompt from Claude Sonnet 5
       // -------------------------------------------------------------
-      console.log(`[StepIntoHistory - Stage 2] Requesting image prompt from Claude Sonnet 5 with Aspect Ratio: ${formattedAspect}...`);
+      console.log(
+        `[StepIntoHistory - Stage 2] Requesting image prompt from Claude Sonnet 5 with Aspect Ratio: ${formattedAspect}...`,
+      );
       const claudeProvider = await AIProvider.findOne({
         name: "anthropic",
         is_active: true,
@@ -6357,32 +6514,49 @@ The image model will also receive ONE uploaded photo as the identity reference. 
             "anthropic-version": "2023-06-01",
           },
           timeout: 60000,
-        }
+        },
       );
 
-      const stage2ImagePrompt = (claudeRes.data?.content?.[0]?.text || "").trim();
+      const stage2ImagePrompt = (
+        claudeRes.data?.content?.[0]?.text || ""
+      ).trim();
       if (!stage2ImagePrompt) {
-        throw new Error("Claude Sonnet 5 failed to generate the historical image prompt.");
+        throw new Error(
+          "Claude Sonnet 5 failed to generate the historical image prompt.",
+        );
       }
 
       // Layer D: Post-Prompt Defense - Check the Claude-generated prompt before calling paid image models
-      const postPromptSacredCheck = checkSacredFiguresPolicy([stage2ImagePrompt]);
+      const postPromptSacredCheck = checkSacredFiguresPolicy([
+        stage2ImagePrompt,
+      ]);
       if (postPromptSacredCheck.blocked) {
         return res.status(400).json({
           success: false,
           error: postPromptSacredCheck.message,
         });
       }
-      console.log("[StepIntoHistory - Stage 2] Claude image prompt:\n", stage2ImagePrompt);
+      console.log(
+        "[StepIntoHistory - Stage 2] Claude image prompt:\n",
+        stage2ImagePrompt,
+      );
 
       // -------------------------------------------------------------
       // STAGE 3: Generate 3 Reference Images in Parallel (Fal.ai)
       // -------------------------------------------------------------
-      console.log(`[StepIntoHistory - Stage 3] Generating 3 reference images in parallel via Fal.ai with Aspect Ratio: ${formattedAspect}...`);
+      console.log(
+        `[StepIntoHistory - Stage 3] Generating 3 reference images in parallel via Fal.ai with Aspect Ratio: ${formattedAspect}...`,
+      );
 
-      const gptKey = (process.env.FAL_KEY_GPT_IMAGE_2 || "").replace(/['"]/g, "").trim();
-      const museKey = (process.env.FAL_KEY_META_MUSE || "").replace(/['"]/g, "").trim();
-      const seedreamKey = (process.env.FAL_KEY_SEEDREAM_5_PRO || "").replace(/['"]/g, "").trim();
+      const gptKey = (process.env.FAL_KEY_GPT_IMAGE_2 || "")
+        .replace(/['"]/g, "")
+        .trim();
+      const museKey = (process.env.FAL_KEY_META_MUSE || "")
+        .replace(/['"]/g, "")
+        .trim();
+      const seedreamKey = (process.env.FAL_KEY_SEEDREAM_5_PRO || "")
+        .replace(/['"]/g, "")
+        .trim();
 
       const pollFalQueue = async (statusUrl, responseUrl, apiKey, label) => {
         let consecutive500Count = 0;
@@ -6401,15 +6575,23 @@ The image model will also receive ONE uploaded photo as the identity reference. 
               });
               return resCheck.data;
             } else if (check.data?.status === "FAILED") {
-              console.error(`[StepIntoHistory - Stage 3] ${label} Failed:`, check.data?.error);
+              console.error(
+                `[StepIntoHistory - Stage 3] ${label} Failed:`,
+                check.data?.error,
+              );
               return null;
             }
           } catch (e) {
-            console.warn(`[StepIntoHistory - Stage 3] ${label} polling check warning:`, e.message);
+            console.warn(
+              `[StepIntoHistory - Stage 3] ${label} polling check warning:`,
+              e.message,
+            );
             if (e.response?.status === 500) {
               consecutive500Count++;
               if (consecutive500Count >= 3) {
-                console.error(`[StepIntoHistory - Stage 3] ${label} received 3 consecutive 500 errors from Fal.ai. Aborting early to avoid delay.`);
+                console.error(
+                  `[StepIntoHistory - Stage 3] ${label} received 3 consecutive 500 errors from Fal.ai. Aborting early to avoid delay.`,
+                );
                 return null;
               }
             }
@@ -6422,7 +6604,9 @@ The image model will also receive ONE uploaded photo as the identity reference. 
       const falImageSize = isVertical ? "portrait_16_9" : "landscape_16_9";
 
       // 1. GPT Image 2 (Medium Quality)
-      const gptUrl = process.env.FAL_URL_GPT_IMAGE_2 || "https://queue.fal.run/openai/gpt-image-2/edit";
+      const gptUrl =
+        process.env.FAL_URL_GPT_IMAGE_2 ||
+        "https://queue.fal.run/openai/gpt-image-2/edit";
       const gptPromise = (async () => {
         try {
           const res = await axios.post(
@@ -6434,21 +6618,37 @@ The image model will also receive ONE uploaded photo as the identity reference. 
               aspect_ratio: formattedAspect,
               image_size: falImageSize,
             },
-            { headers: { Authorization: `Key ${gptKey}`, "Content-Type": "application/json" }, timeout: 45000 }
+            {
+              headers: {
+                Authorization: `Key ${gptKey}`,
+                "Content-Type": "application/json",
+              },
+              timeout: 45000,
+            },
           );
           if (!res.data?.status_url) {
             return res.data?.images?.[0]?.url || res.data?.image?.url || null;
           }
-          const result = await pollFalQueue(res.data.status_url, res.data.response_url, gptKey, "GPT Image 2");
+          const result = await pollFalQueue(
+            res.data.status_url,
+            res.data.response_url,
+            gptKey,
+            "GPT Image 2",
+          );
           return result?.images?.[0]?.url || result?.image?.url || null;
         } catch (err) {
-          console.error("[StepIntoHistory - Stage 3] GPT Image 2 error:", err?.response?.data || err.message);
+          console.error(
+            "[StepIntoHistory - Stage 3] GPT Image 2 error:",
+            err?.response?.data || err.message,
+          );
           return null;
         }
       })();
 
       // 2. Meta Muse
-      const museUrl = process.env.FAL_URL_META_MUSE || "https://queue.fal.run/fal-ai/muse-image/edit";
+      const museUrl =
+        process.env.FAL_URL_META_MUSE ||
+        "https://queue.fal.run/fal-ai/muse-image/edit";
       const musePromise = (async () => {
         try {
           const res = await axios.post(
@@ -6459,21 +6659,37 @@ The image model will also receive ONE uploaded photo as the identity reference. 
               aspect_ratio: formattedAspect,
               image_size: falImageSize,
             },
-            { headers: { Authorization: `Key ${museKey}`, "Content-Type": "application/json" }, timeout: 45000 }
+            {
+              headers: {
+                Authorization: `Key ${museKey}`,
+                "Content-Type": "application/json",
+              },
+              timeout: 45000,
+            },
           );
           if (!res.data?.status_url) {
             return res.data?.images?.[0]?.url || res.data?.image?.url || null;
           }
-          const result = await pollFalQueue(res.data.status_url, res.data.response_url, museKey, "Meta Muse");
+          const result = await pollFalQueue(
+            res.data.status_url,
+            res.data.response_url,
+            museKey,
+            "Meta Muse",
+          );
           return result?.images?.[0]?.url || result?.image?.url || null;
         } catch (err) {
-          console.error("[StepIntoHistory - Stage 3] Meta Muse error:", err?.response?.data || err.message);
+          console.error(
+            "[StepIntoHistory - Stage 3] Meta Muse error:",
+            err?.response?.data || err.message,
+          );
           return null;
         }
       })();
 
       // 3. Seedream 5 Pro Edit
-      const seedreamUrl = process.env.FAL_URL_SEEDREAM_5_PRO || "https://queue.fal.run/bytedance/seedream/v5/pro/edit";
+      const seedreamUrl =
+        process.env.FAL_URL_SEEDREAM_5_PRO ||
+        "https://queue.fal.run/bytedance/seedream/v5/pro/edit";
       const seedreamPromise = (async () => {
         try {
           const res = await axios.post(
@@ -6484,35 +6700,59 @@ The image model will also receive ONE uploaded photo as the identity reference. 
               aspect_ratio: formattedAspect,
               image_size: falImageSize,
             },
-            { headers: { Authorization: `Key ${seedreamKey}`, "Content-Type": "application/json" }, timeout: 45000 }
+            {
+              headers: {
+                Authorization: `Key ${seedreamKey}`,
+                "Content-Type": "application/json",
+              },
+              timeout: 45000,
+            },
           );
           if (!res.data?.status_url) {
             return res.data?.images?.[0]?.url || res.data?.image?.url || null;
           }
-          const result = await pollFalQueue(res.data.status_url, res.data.response_url, seedreamKey, "Seedream 5 Pro");
+          const result = await pollFalQueue(
+            res.data.status_url,
+            res.data.response_url,
+            seedreamKey,
+            "Seedream 5 Pro",
+          );
           return result?.images?.[0]?.url || result?.image?.url || null;
         } catch (err) {
-          console.error("[StepIntoHistory - Stage 3] Seedream 5 Pro error:", err?.response?.data || err.message);
+          console.error(
+            "[StepIntoHistory - Stage 3] Seedream 5 Pro error:",
+            err?.response?.data || err.message,
+          );
           return null;
         }
       })();
 
-      const stage3Results = await Promise.allSettled([gptPromise, musePromise, seedreamPromise]);
+      const stage3Results = await Promise.allSettled([
+        gptPromise,
+        musePromise,
+        seedreamPromise,
+      ]);
       const successfulReferenceImages = [];
       const modelLabels = ["GPT Image 2", "Meta Muse", "Seedream 5 Pro"];
 
       stage3Results.forEach((r, idx) => {
         if (r.status === "fulfilled" && r.value) {
-          console.log(`[StepIntoHistory - Stage 3] ${modelLabels[idx]} returned: ${r.value}`);
+          console.log(
+            `[StepIntoHistory - Stage 3] ${modelLabels[idx]} returned: ${r.value}`,
+          );
           successfulReferenceImages.push(r.value);
         }
       });
 
       if (successfulReferenceImages.length === 0) {
-        throw new Error("Failed to generate historical reference images. Please try with a different photo.");
+        throw new Error(
+          "Failed to generate historical reference images. Please try with a different photo.",
+        );
       }
 
-      console.log(`[StepIntoHistory - Stage 3] Total reference images obtained: ${successfulReferenceImages.length}`);
+      console.log(
+        `[StepIntoHistory - Stage 3] Total reference images obtained: ${successfulReferenceImages.length}`,
+      );
 
       const shouldGenerateAudio =
         includeAudio === "yes" ||
@@ -6523,7 +6763,10 @@ The image model will also receive ONE uploaded photo as the identity reference. 
         ? "Immersive authentic historical ambient environmental soundscapes."
         : "";
 
-      const sceneDesc = sceneDescription && sceneDescription.trim().length > 0 ? sceneDescription.trim() : "None";
+      const sceneDesc =
+        sceneDescription && sceneDescription.trim().length > 0
+          ? sceneDescription.trim()
+          : "None";
       const stage4VideoPrompt = `VIDEO REQUEST
 
 - Experience = ${experience || "Explore an Ancient Historical City"}
@@ -6566,32 +6809,44 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
         throw new Error("Google Veo API Key is not configured on the server.");
       }
 
-      console.log(`[StepIntoHistory - Stage 4] Calling Google Native Veo 3.1 Fast with ${durationSec}s and ${successfulReferenceImages.length} reference images (Total requested: ${totalDurationSec}s)`);
-      
+      console.log(
+        `[StepIntoHistory - Stage 4] Calling Google Native Veo 3.1 Fast with ${durationSec}s and ${successfulReferenceImages.length} reference images (Total requested: ${totalDurationSec}s)`,
+      );
+
       // Download all reference images generated in Stage 3 (up to 3 images)
       const downloadedImages = await Promise.all(
         successfulReferenceImages.slice(0, 3).map(async (imgUrl, i) => {
           try {
-            const dl = await axios.get(imgUrl, { responseType: "arraybuffer", timeout: 30000 });
+            const dl = await axios.get(imgUrl, {
+              responseType: "arraybuffer",
+              timeout: 30000,
+            });
             return {
               bytesBase64Encoded: Buffer.from(dl.data).toString("base64"),
               mimeType: dl.headers["content-type"] || "image/png",
             };
           } catch (e) {
-            console.error(`[StepIntoHistory - Stage 4] Failed to download reference image ${i}:`, e.message);
+            console.error(
+              `[StepIntoHistory - Stage 4] Failed to download reference image ${i}:`,
+              e.message,
+            );
             return null;
           }
-        })
+        }),
       );
 
-      const validDownloadedImages = downloadedImages.filter((img) => img !== null);
+      const validDownloadedImages = downloadedImages.filter(
+        (img) => img !== null,
+      );
       if (validDownloadedImages.length === 0) {
-        throw new Error("Failed to process reference images for Veo video generation.");
+        throw new Error(
+          "Failed to process reference images for Veo video generation.",
+        );
       }
 
       // Call Google Gemini Omni 1.1 Flash via Interactions API
       const interactionsUrl = `https://generativelanguage.googleapis.com/v1beta/interactions?key=${googleVeoKey}`;
-      
+
       const finalStage4Prompt = `${stage4VideoPrompt}\nDuration: exactly ${durationSec} seconds. Maintain seamless pacing to complete the action precisely within ${durationSec} seconds.`;
       const inputParts = [{ type: "text", text: finalStage4Prompt }];
       for (const img of validDownloadedImages) {
@@ -6612,20 +6867,34 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
                 "Content-Type": mimeType,
               },
               timeout: 60000,
-            }
+            },
           );
           const fileUri = uploadRes.data?.file?.uri;
           if (fileUri) {
-            inputParts.push({ type: "image", uri: fileUri, mime_type: mimeType });
+            inputParts.push({
+              type: "image",
+              uri: fileUri,
+              mime_type: mimeType,
+            });
           } else {
-            inputParts.push({ type: "image", data: img.bytesBase64Encoded, mime_type: mimeType });
+            inputParts.push({
+              type: "image",
+              data: img.bytesBase64Encoded,
+              mime_type: mimeType,
+            });
           }
         } catch (_) {
-          inputParts.push({ type: "image", data: img.bytesBase64Encoded, mime_type: mimeType });
+          inputParts.push({
+            type: "image",
+            data: img.bytesBase64Encoded,
+            mime_type: mimeType,
+          });
         }
       }
 
-      console.log(`[StepIntoHistory - Stage 4] Calling Gemini Omni Interactions API with ${inputParts.length - 1} images...`);
+      console.log(
+        `[StepIntoHistory - Stage 4] Calling Gemini Omni Interactions API with ${inputParts.length - 1} images...`,
+      );
 
       const omniRes = await axios.post(
         interactionsUrl,
@@ -6636,7 +6905,7 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
         {
           headers: { "Content-Type": "application/json" },
           timeout: 180000,
-        }
+        },
       );
 
       const steps = omniRes.data?.steps || [];
@@ -6646,7 +6915,9 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
           if (item.type === "video" && item.data) {
             videoBuffer = Buffer.from(item.data, "base64");
             responseContentType = "video/mp4";
-            console.log(`[StepIntoHistory - Stage 4] Gemini Omni video extracted (${videoBuffer.length} bytes)`);
+            console.log(
+              `[StepIntoHistory - Stage 4] Gemini Omni video extracted (${videoBuffer.length} bytes)`,
+            );
             break;
           }
         }
@@ -6659,7 +6930,9 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
           if (out.type === "video" && out.data) {
             videoBuffer = Buffer.from(out.data, "base64");
             responseContentType = "video/mp4";
-            console.log(`[StepIntoHistory - Stage 4] Gemini Omni video extracted from outputs (${videoBuffer.length} bytes)`);
+            console.log(
+              `[StepIntoHistory - Stage 4] Gemini Omni video extracted from outputs (${videoBuffer.length} bytes)`,
+            );
             break;
           }
         }
@@ -6672,7 +6945,11 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
       // Deduct credits (bypassed for super admin testing)
       let updatedUser = null;
       if (!isSuperAdmin) {
-        updatedUser = await deductVideoCreditsHelper(req.user.id, creditCost, isSuperAdmin);
+        updatedUser = await deductVideoCreditsHelper(
+          req.user.id,
+          creditCost,
+          isSuperAdmin,
+        );
       } else {
         updatedUser = await User.findById(req.user.id);
       }
@@ -6683,7 +6960,9 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
 
       res.set("Content-Type", responseContentType);
       if (updatedUser) {
-        const totalRemaining = (updatedUser.video_credits || 0) + (updatedUser.topup_video_credits || 0);
+        const totalRemaining =
+          (updatedUser.video_credits || 0) +
+          (updatedUser.topup_video_credits || 0);
         res.set("x-remaining-credits", String(totalRemaining));
       }
       if (googleVideoCleanUri) {
@@ -6691,22 +6970,29 @@ Photorealistic, cinematic, sharp facial detail, natural human motion, realistic 
       }
       res.set(
         "Access-Control-Expose-Headers",
-        "x-google-video-uri, x-remaining-credits, Content-Type, Content-Length"
+        "x-google-video-uri, x-remaining-credits, Content-Type, Content-Length",
       );
 
-      console.log(`[StepIntoHistory] Success! Video generated (${videoBuffer.length} bytes), Remaining credits: ${updatedUser?.video_credits}, Google URI: ${googleVideoCleanUri}`);
+      console.log(
+        `[StepIntoHistory] Success! Video generated (${videoBuffer.length} bytes), Remaining credits: ${updatedUser?.video_credits}, Google URI: ${googleVideoCleanUri}`,
+      );
       return res.send(videoBuffer);
     } catch (err) {
-      console.error("[StepIntoHistory Error]:", err?.response?.data || err.message);
+      console.error(
+        "[StepIntoHistory Error]:",
+        err?.response?.data || err.message,
+      );
       const statusCode = err?.response?.status || 500;
-      let userMessage = err?.message || "Failed to process Step Into History video.";
+      let userMessage =
+        err?.message || "Failed to process Step Into History video.";
       if (err?.response?.data?.error?.message) {
         userMessage = err.response.data.error.message;
       }
-      return res.status(statusCode).json({ success: false, error: userMessage });
+      return res
+        .status(statusCode)
+        .json({ success: false, error: userMessage });
     }
-  }
+  },
 );
 
 module.exports = router;
-

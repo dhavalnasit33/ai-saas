@@ -29,7 +29,185 @@ const convertapi = new ConvertAPI(process.env.CONVERT_API_KEY);
 const archiver = require("archiver");
 const opentype = require("opentype.js");
 const ssrfFilter = require("ssrf-req-filter");
+const User = require("../models/User");
 const router = express.Router();
+
+// ==========================================
+// Plan Access & Daily Limits (Image Conversions & PDF Edits)
+// - Limited Trial / Basic / Free: 0 (No access)
+// - Standard (pro / standard / lite, or 7-day trial non-pro_max): 20 requests/day
+// - Premium (pro_max / premium, or 7-day trial pro_max): 50 requests/day
+// ==========================================
+const CONVERTER_FEATURE_CONFIG = {
+  image_conversion: {
+    usageField: "image_conversion_usage",
+    label: "Image Conversion",
+  },
+  pdf_edit: {
+    usageField: "pdf_edit_usage",
+    label: "PDF Edits",
+  },
+};
+
+function getConverterDailyLimit(user) {
+  if (!user) return 0;
+  const plan = (user.plan || "basic").toLowerCase().trim();
+  if (user.subscription_status === "trialing") {
+    return plan === "pro_max" || plan === "premium" ? 50 : 20;
+  }
+  if (plan === "pro_max" || plan === "premium") return 50;
+  if (plan === "pro" || plan === "standard" || plan === "lite") return 20;
+  return 0;
+}
+
+function isPremiumConverterPlan(user) {
+  const plan = (user?.plan || "basic").toLowerCase().trim();
+  return plan === "pro_max" || plan === "premium";
+}
+
+function ensureConverterUsageWindow(user, usageField) {
+  const current = user[usageField];
+  if (!current || !current.reset_at || new Date() > new Date(current.reset_at)) {
+    user[usageField] = {
+      count: 0,
+      reset_at: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    };
+  }
+  return user[usageField];
+}
+
+function requireConverterLimit(featureKey) {
+  const config = CONVERTER_FEATURE_CONFIG[featureKey];
+  if (!config) {
+    throw new Error(`Unknown converter feature key: ${featureKey}`);
+  }
+
+  return async (req, res, next) => {
+    try {
+      const userId = req.user?._id || req.user?.id;
+      const user = await User.findById(userId);
+      if (!user) {
+        return res
+          .status(404)
+          .json({ success: false, message: "User not found" });
+      }
+
+      const maxLimit = getConverterDailyLimit(user);
+      if (maxLimit <= 0) {
+        return res.status(403).json({
+          success: false,
+          requiresUpgrade: true,
+          limitReached: false,
+          limitType: "trial_locked",
+          feature: featureKey,
+          plan: user.plan || "basic",
+          usedCount: 0,
+          maxLimit: 0,
+          message: `${config.label} is not available on the Limited Trial plan. Upgrade to Standard or Premium.`,
+        });
+      }
+
+      const usage = ensureConverterUsageWindow(user, config.usageField);
+      if (user.isModified(config.usageField)) {
+        await user.save();
+      }
+
+      const usedCount = usage.count || 0;
+      if (usedCount >= maxLimit) {
+        const isPremium = isPremiumConverterPlan(user);
+        return res.status(403).json({
+          success: false,
+          requiresUpgrade: !isPremium,
+          limitReached: true,
+          limitType: isPremium
+            ? "premium_limit_reached"
+            : "standard_limit_reached",
+          feature: featureKey,
+          plan: user.plan || "standard",
+          usedCount,
+          maxLimit,
+          message: isPremium
+            ? `You've reached your ${config.label} limit (${usedCount}/${maxLimit}) for today.`
+            : `You've used all ${maxLimit} ${config.label} requests for today on your Standard plan.`,
+        });
+      }
+
+      // Increment atomically only when the route responds with 2xx and success: true
+      let incremented = false;
+      const originalJson = res.json.bind(res);
+      res.json = function (body) {
+        if (
+          !incremented &&
+          res.statusCode >= 200 &&
+          res.statusCode < 300 &&
+          body &&
+          body.success === true
+        ) {
+          incremented = true;
+          User.updateOne(
+            { _id: user._id },
+            { $inc: { [`${config.usageField}.count`]: 1 } },
+          ).catch((err) =>
+            console.error(`Failed to increment ${config.usageField}:`, err),
+          );
+        }
+        return originalJson(body);
+      };
+
+      return next();
+    } catch (err) {
+      console.error(`Error checking ${featureKey} limit:`, err);
+      return res.status(500).json({ success: false, message: "Server error" });
+    }
+  };
+}
+
+const requireImageConversionLimit = requireConverterLimit("image_conversion");
+const requirePdfEditLimit = requireConverterLimit("pdf_edit");
+
+// GET /api/converter/usage — returns daily usage & limits for Image Conversions and PDF Edits
+router.get("/usage", protect, async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    }
+
+    const maxLimit = getConverterDailyLimit(user);
+    const imgUsage = ensureConverterUsageWindow(user, "image_conversion_usage");
+    const pdfUsage = ensureConverterUsageWindow(user, "pdf_edit_usage");
+
+    if (
+      user.isModified("image_conversion_usage") ||
+      user.isModified("pdf_edit_usage")
+    ) {
+      await user.save();
+    }
+
+    return res.json({
+      success: true,
+      plan: user.plan || "basic",
+      isTrialing: user.subscription_status === "trialing",
+      maxLimit,
+      imageConversion: {
+        usedCount: imgUsage.count || 0,
+        maxLimit,
+        resetAt: imgUsage.reset_at,
+      },
+      pdfEdit: {
+        usedCount: pdfUsage.count || 0,
+        maxLimit,
+        resetAt: pdfUsage.reset_at,
+      },
+    });
+  } catch (err) {
+    console.error("Error fetching converter usage:", err);
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
 
 const uploadsDir = path.join(__dirname, "../uploads/converter");
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
@@ -224,6 +402,7 @@ async function pdfToExcel(inputPath, outputPath, layoutMode) {
 router.post(
   "/word-to-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["docx"]),
   async (req, res) => {
@@ -263,6 +442,7 @@ router.post(
 router.post(
   "/pdf-to-word",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -301,7 +481,7 @@ router.post(
 router.post(
   "/image-to-pdf",
   protect,
-  protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["png", "jpg", "jpeg", "webp"]),
   async (req, res) => {
@@ -337,6 +517,7 @@ router.post(
 router.post(
   "/pdf-to-image",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -389,6 +570,7 @@ router.post(
 router.post(
   "/webp-to-png",
   protect,
+  requireImageConversionLimit,
   upload.single("file"),
   validateFileType(["webp"]),
   (req, res) => convertImageApi(req, res, "png"),
@@ -396,16 +578,22 @@ router.post(
 router.post(
   "/webp-to-jpg",
   protect,
+  requireImageConversionLimit,
   upload.single("file"),
   validateFileType(["webp"]),
   (req, res) => convertImageApi(req, res, "jpg"),
 );
-router.post("/jpg-to-webp", protect, upload.single("file"), (req, res) =>
-  convertImageApi(req, res, "webp"),
+router.post(
+  "/jpg-to-webp",
+  protect,
+  requireImageConversionLimit,
+  upload.single("file"),
+  (req, res) => convertImageApi(req, res, "webp"),
 );
 router.post(
   "/png-to-webp",
   protect,
+  requireImageConversionLimit,
   upload.single("file"),
   validateFileType(["png"]),
   (req, res) => convertImageApi(req, res, "webp"),
@@ -413,12 +601,17 @@ router.post(
 router.post(
   "/png-to-jpg",
   protect,
+  requireImageConversionLimit,
   upload.single("file"),
   validateFileType(["png"]),
   (req, res) => convertImageApi(req, res, "jpg"),
 );
-router.post("/jpg-to-png", protect, upload.single("file"), (req, res) =>
-  convertImageApi(req, res, "png"),
+router.post(
+  "/jpg-to-png",
+  protect,
+  requireImageConversionLimit,
+  upload.single("file"),
+  (req, res) => convertImageApi(req, res, "png"),
 );
 
 // router.post("/html-to-pdf", upload.single("file"), async (req, res) => {
@@ -530,6 +723,7 @@ router.post("/jpg-to-png", protect, upload.single("file"), (req, res) =>
 router.post(
   "/pdf-to-excel",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -575,6 +769,7 @@ router.post(
 router.post(
   "/ppt-to-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["ppt", "pptx", "pot", "potx"]),
   async (req, res) => {
@@ -614,6 +809,7 @@ router.post(
 router.post(
   "/merge-pdf",
   protect,
+  requirePdfEditLimit,
   upload.array("files", 10),
   async (req, res) => {
     try {
@@ -658,6 +854,7 @@ router.post(
 router.post(
   "/split-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -707,6 +904,7 @@ router.post(
 router.post(
   "/split-pdf-range",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   async (req, res) => {
     try {
@@ -819,6 +1017,7 @@ router.post(
 router.post(
   "/edit-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -1294,7 +1493,7 @@ router.post("/upload-drawn-signature", protect, async (req, res) => {
 //   }
 // });
 
-router.post("/sign-pdf", protect, upload.single("file"), async (req, res) => {
+router.post("/sign-pdf", protect, requirePdfEditLimit, upload.single("file"), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({
@@ -1418,6 +1617,7 @@ router.post("/sign-pdf", protect, upload.single("file"), async (req, res) => {
 router.post(
   "/compress-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -1535,6 +1735,7 @@ router.post(
 router.post(
   "/pdf-to-ppt",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -1594,6 +1795,7 @@ router.post(
 router.post(
   "/excel-to-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["xlsx", "xls"]), // Ensure 'xls' is handled if your validator allows it
   async (req, res) => {
@@ -1636,6 +1838,7 @@ router.post(
 router.post(
   "/rotate-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -1750,6 +1953,7 @@ router.post(
 router.post(
   "/organize-pdf",
   protect,
+  requirePdfEditLimit,
   upload.single("file"),
   validateFileType(["pdf"]),
   async (req, res) => {
@@ -1827,6 +2031,7 @@ router.post(
 router.post(
   "/heic-to-jpg",
   protect,
+  requireImageConversionLimit,
   upload.single("file"),
   validateFileType(["heic"]),
   (req, res) => convertImageApi(req, res, "jpg"),
@@ -1835,6 +2040,7 @@ router.post(
 router.post(
   "/heic-to-png",
   protect,
+  requireImageConversionLimit,
   upload.single("file"),
   validateFileType(["heic"]),
   (req, res) => convertImageApi(req, res, "png"),
@@ -1843,6 +2049,7 @@ router.post(
 router.post(
   "/heic-to-webp",
   protect,
+  requireImageConversionLimit,
   upload.single("file"),
   validateFileType(["heic"]),
   (req, res) => convertImageApi(req, res, "webp"),

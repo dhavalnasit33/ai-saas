@@ -342,6 +342,14 @@ const userSchema = new mongoose.Schema(
       count: { type: Number, default: 0 },
       reset_at: { type: Date },
     },
+    image_conversion_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+    },
+    pdf_edit_usage: {
+      count: { type: Number, default: 0 },
+      reset_at: { type: Date },
+    },
     forceLogoutDate: {
       type: Date,
       default: null,
